@@ -12,8 +12,8 @@ import { BaseWindow, Menu, WebContentsView, app, dialog, ipcMain, nativeImage, n
 import { EngineLink, type Runtime } from "./engine-link.ts";
 import { EngineSupervisor } from "./supervisor.ts";
 import { filesBridge, filesRequests } from "./files.ts";
-import { hostHandlers, hostNames, type Native } from "./host.ts";
-import { PanelHostCheck, insideEngineFolders, type Pending, type Refusal } from "./panel-host.ts";
+import { hostHandlers, hostNames, type HostOptions, type Native } from "./host.ts";
+import { PanelHostCheck, panelPathRequest, type Pending, type Refusal } from "./panel-host.ts";
 import { recordingNative } from "./recorder.ts";
 import { readPlan, runPlan } from "./capture.ts";
 import { resolveLocale, translator } from "./i18n.ts";
@@ -67,11 +67,16 @@ const systemNative = (): Native => ({
 const recorder = options.recordHost ? recordingNative(options.recordHost) : null;
 // open, reveal and openVault check the path again immediately before the system is handed it (host.ts), whichever
 // connection the request came on; a recorder notes what was refused.
-const host = hostHandlers(recorder ?? systemNative(), t, {
-  refused: recorder
-    ? (e) => recorder.note({ refusedBeforeOpening: e.function, path: e.path, missing: e.check.missing, reason: "reason" in e.check ? e.check.reason : null })
-    : undefined,
-});
+const native = recorder ?? systemNative();
+const noteRefused: HostOptions["refused"] = recorder
+  ? (e) =>
+      recorder.note(
+        "check" in e
+          ? { refusedBeforeOpening: e.function, path: e.path, missing: e.check.missing, reason: "reason" in e.check ? e.check.reason : null }
+          : { refusedBeforeOpening: e.function, path: e.path, realPath: e.realPath, rule: e.rule },
+      )
+  : undefined;
+const host = hostHandlers(native, t, { refused: noteRefused });
 
 /** The engine runs on the application's own Node (Electron's, run as Node), unless a Node is named. */
 const runtime = (): Runtime =>
@@ -290,12 +295,18 @@ function wireIpc() {
     if (!(hostNames as readonly string[]).includes(waiting.name) || typeof handler !== "function") return { error: t("Not allowed") };
     try {
       if (waiting.name === "open" || waiting.name === "reveal" || waiting.name === "openVault") {
-        const p = (waiting.params as { path?: unknown } | null)?.path;
+        // Held to the engine's folders before the check before opening and again, synchronously, to the path it
+        // answers (panel-host.ts), so a link swapped in between to point out of them is refused at the last step.
         const link = supervisor.link;
-        if (typeof p !== "string" || !link?.door || !(await insideEngineFolders(p, (m) => link.call(m)))) {
-          recorder?.note({ panel: name, refused: "outside the engine's folders", path: p ?? null });
-          return { error: t("Only a file in the data, library or project folders is opened from the panel") };
-        }
+        if (!link?.door) return { error: t("Only a file in the data, library or project folders is opened from the panel") };
+        const value = await panelPathRequest(waiting.name, waiting.params, {
+          call: (m) => link.call(m),
+          native,
+          t,
+          refused: noteRefused,
+          outside: (p) => recorder?.note({ panel: name, refused: "outside the engine's folders", path: p }),
+        });
+        return { value };
       }
       return { value: await handler(waiting.params) };
     } catch (e: any) {

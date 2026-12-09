@@ -14,7 +14,12 @@
  * answers. A program, a Finder alias, a file bound to one application or a missing path is refused with the engine's
  * own message, translated; the application holds no list of program files of its own (the rule is the protocol's
  * `open-check`).
+ *
+ * A caller may hold the checked path to a narrower rule of its own (`accept`, the panel's route: only a path in the
+ * engine's folders), applied synchronously to the path the check answers, between the check and the system's call.
+ * `openVault` hands Obsidian a folder only: a file, which is no vault, is refused.
  */
+import fs from "node:fs";
 import { checkBeforeOpening, type OpenCheck } from "@scholay-workbench/protocol/open-check/node";
 import type { MessageVars } from "./i18n.ts";
 
@@ -49,6 +54,14 @@ export const hostNames = ["pickFiles", "pickSavePath", "confirm", "open", "revea
  */
 export type Handlers = { [K in (typeof hostNames)[number]]: (params: any) => Promise<unknown> | unknown };
 
+const isFolder = (p: string) => {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
 const isPath = (p: unknown): p is string => typeof p === "string" && p.length > 0 && !p.includes("\0");
 
 /** Checks a path immediately before it is opened or shown: the protocol's `checkBeforeOpening`, or a test's. */
@@ -56,11 +69,24 @@ export type OpenChecker = (path: string) => Promise<OpenCheck>;
 /** What a refused check answers. */
 export type Refused = Exclude<OpenCheck, { ok: true }>;
 
+type PathFunction = "open" | "reveal" | "openVault";
+
+/** Why a path was refused: the check's answer, or a rule applied after it to the path the check answered. */
+export type RefusedEntry =
+  | { function: PathFunction; path: string; check: Refused }
+  | { function: PathFunction; path: string; realPath: string; rule: "not accepted" | "not a folder" };
+
 export type HostOptions = {
   /** The check made immediately before a path goes to the system. */
   check?: OpenChecker;
-  /** Told of every path the check refused (a check's recorder), before the request is answered with an error. */
-  refused?: (entry: { function: "open" | "reveal" | "openVault"; path: string; check: Refused }) => void;
+  /**
+   * A further test of the path the check answered (every link followed), made synchronously after the check and
+   * before the system's call; false refuses the request with "Only a file in the data, library or project folders
+   * is opened from the panel".
+   */
+  accept?: (fn: PathFunction, realPath: string) => boolean;
+  /** Told of every path refused (a check's recorder), before the request is answered with an error. */
+  refused?: (entry: RefusedEntry) => void;
 };
 
 /**
@@ -94,11 +120,22 @@ export function refusalMessage(check: Refused, t: (text: string, vars?: MessageV
 export function hostHandlers(native: Native, t: (text: string, vars?: MessageVars) => string, o: HostOptions = {}): Handlers {
   const check = o.check ?? ((p: string) => checkBeforeOpening(p));
   /** The path to hand to the system, checked now; an error with the engine's message when it is refused. */
-  const checked = async (fn: "open" | "reveal" | "openVault", p: string): Promise<string> => {
+  // Nothing is awaited after the check: what follows it runs synchronously up to the system's call.
+  const checked = async (fn: PathFunction, p: string): Promise<string> => {
     const c = await check(p);
-    if (c.ok) return c.path;
-    o.refused?.({ function: fn, path: p, check: c });
-    throw new Error(refusalMessage(c, t));
+    if (!c.ok) {
+      o.refused?.({ function: fn, path: p, check: c });
+      throw new Error(refusalMessage(c, t));
+    }
+    if (o.accept && !o.accept(fn, c.path)) {
+      o.refused?.({ function: fn, path: p, realPath: c.path, rule: "not accepted" });
+      throw new Error(t("Only a file in the data, library or project folders is opened from the panel"));
+    }
+    if (fn === "openVault" && !isFolder(c.path)) {
+      o.refused?.({ function: fn, path: p, realPath: c.path, rule: "not a folder" });
+      throw new Error(t("Only a folder is opened as a vault: {path}", { path: c.path }));
+    }
+    return c.path;
   };
   return {
     async pickFiles(p: { multiple?: boolean; folders?: boolean } = {}) {

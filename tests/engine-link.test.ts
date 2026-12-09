@@ -249,6 +249,89 @@ describe("host requests", () => {
     assert.equal(calls.length, before);
   });
 
+  test("reveal and openVault refuse a path the check before opening refuses, and hand the system nothing", async () => {
+    const { native, calls } = recorder({});
+    const told: unknown[] = [];
+    const dir = fs.realpathSync(folder("host-refused"));
+    // With the default check: a link to a script for reveal, a folder named as an application for openVault.
+    const script = path.join(dir, "tidy-up.command");
+    fs.writeFileSync(script, "#!/bin/sh\necho invented\n");
+    const link = path.join(dir, "notes.md");
+    fs.symlinkSync(script, link);
+    const app = path.join(dir, "Notes.app");
+    fs.mkdirSync(app);
+    const h = hostHandlers(native, translator("en"), { refused: (e) => told.push(e) });
+    await assert.rejects(async () => h.reveal({ path: link }), /Scholay does not open or show notes\.md: a file of type \.command/);
+    await assert.rejects(async () => h.openVault({ path: app }), /Scholay does not open or show Notes\.app/);
+    assert.deepEqual(calls, [], "neither showItemInFolder nor openExternal was called");
+    assert.deepEqual(
+      told.map((e: any) => [e.function, e.path, e.check?.missing]),
+      [
+        ["reveal", link, false],
+        ["openVault", app, false],
+      ],
+    );
+
+    // With an injected check that refuses a path as a program, whatever is there.
+    const refusedCheck = async (p: string) =>
+      ({ ok: false, missing: false, path: p, reason: { kind: "type", name: path.basename(p), extension: "command" } }) as const;
+    const told2: unknown[] = [];
+    const h2 = hostHandlers(native, translator("en"), { check: refusedCheck, refused: (e) => told2.push(e) });
+    const plain = path.join(dir, "plain.md");
+    fs.writeFileSync(plain, "# plain\n");
+    await assert.rejects(async () => h2.reveal({ path: plain }), /Scholay does not open or show plain\.md/);
+    await assert.rejects(async () => h2.openVault({ path: dir }), /Scholay does not open or show/);
+    assert.deepEqual(calls, [], "neither showItemInFolder nor openExternal was called");
+    assert.deepEqual(
+      told2.map((e: any) => [e.function, e.check.reason.kind]),
+      [
+        ["reveal", "type"],
+        ["openVault", "type"],
+      ],
+    );
+  });
+
+  test("openVault hands Obsidian a folder only; accept holds the checked path to the caller's rule", async () => {
+    const { native, calls } = recorder({ openPath: "" });
+    const dir = fs.realpathSync(folder("host-accept"));
+    const inside = path.join(dir, "inside");
+    const elsewhere = path.join(dir, "elsewhere");
+    fs.mkdirSync(inside);
+    fs.mkdirSync(elsewhere);
+    const doc = path.join(inside, "x.md");
+    fs.writeFileSync(doc, "# x\n");
+    const told: any[] = [];
+    const h = hostHandlers(native, translator("en"), { refused: (e) => told.push(e) });
+    // A document is no vault.
+    await assert.rejects(async () => h.openVault({ path: doc }), /Only a folder is opened as a vault/);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(told.at(-1), { function: "openVault", path: doc, realPath: doc, rule: "not a folder" });
+
+    // accept is asked with the path the check answered, every link followed.
+    const out = path.join(elsewhere, "y.md");
+    fs.writeFileSync(out, "# y\n");
+    const linkToOut = path.join(inside, "y.md");
+    fs.symlinkSync(out, linkToOut);
+    const asked: string[] = [];
+    const held = hostHandlers(native, translator("en"), {
+      refused: (e) => told.push(e),
+      accept: (_fn, real) => (asked.push(real), real.startsWith(inside + path.sep) || real === inside),
+    });
+    for (const fn of ["open", "reveal", "openVault"] as const)
+      await assert.rejects(async () => held[fn]({ path: fn === "openVault" ? elsewhere : linkToOut }), /Only a file in the data, library or project folders/);
+    assert.deepEqual(calls, [], "nothing outside reached the system");
+    assert.deepEqual(asked, [out, out, elsewhere]);
+    assert.deepEqual(told.slice(-3).map((e) => [e.function, e.rule]), [
+      ["open", "not accepted"],
+      ["reveal", "not accepted"],
+      ["openVault", "not accepted"],
+    ]);
+    await held.open({ path: doc });
+    await held.reveal({ path: doc });
+    await held.openVault({ path: inside });
+    assert.deepEqual((calls as Recorded[]).map((c) => c.name), ["openPath", "showItemInFolder", "openExternal"]);
+  });
+
   test("open says when the system could not open the file", async () => {
     const { native } = recorder({ openPath: "No application knows this file" });
     const h = hostHandlers(native, translator("en"));

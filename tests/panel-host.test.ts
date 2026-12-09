@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { connectWebSocket } from "@scholay-workbench/protocol/websocket";
 import { checkBeforeOpening } from "@scholay-workbench/protocol/open-check/node";
-import { PanelHostCheck, insideAny, insideEngineFolders, type Pending } from "../src/main/panel-host.ts";
+import { PanelHostCheck, insideAny, panelPathRequest, type Pending } from "../src/main/panel-host.ts";
 import { EngineLink, readLock } from "../src/main/engine-link.ts";
 import { hostHandlers, type Native } from "../src/main/host.ts";
 import { translator } from "../src/main/i18n.ts";
@@ -189,12 +189,11 @@ describe("a real engine's host requests on the panel's connection", () => {
     };
     // What happens to a file between the engine's check and the application's, set per step.
     let meanwhile: ((p: string) => void) | null = null;
-    const handlers = hostHandlers(native, translator("en"), {
-      check: async (p) => {
-        meanwhile?.(p);
-        return checkBeforeOpening(p);
-      },
-    }) as Record<string, (p: unknown) => unknown>;
+    const check = async (p: string) => {
+      meanwhile?.(p);
+      return checkBeforeOpening(p);
+    };
+    const handlers = hostHandlers(native, translator("en"), { check }) as Record<string, (p: unknown) => unknown>;
 
     // The application's own connection over door 1: it opens the door and asks host.pending.
     const shell = new EngineLink({
@@ -211,17 +210,15 @@ describe("a real engine's host requests on the panel's connection", () => {
     pid = readLock(data)?.pid;
     const opened = await shell.openDoor(null);
     const rpc = `${opened.origin.replace(/^http:/, "ws:")}/rpc`;
-    const check = new PanelHostCheck((connection, key) => shell.call<Pending[]>("host.pending", { connection, key }));
+    const pending = new PanelHostCheck((connection, key) => shell.call<Pending[]>("host.pending", { connection, key }));
 
     /** What the main process does with a page's call (main.ts, desktop:host), with the recorder in place of the system. */
     const main = async (name: string, request: Record<string, unknown>) => {
-      const got = await check.take(name, request);
+      const got = await pending.take(name, request);
       if (!("request" in got)) throw Object.assign(new Error(`refused: ${got.refused}`), { refused: got.refused });
       const w = got.request;
-      if (w.name === "open" || w.name === "reveal" || w.name === "openVault") {
-        const p = w.params.path;
-        if (typeof p !== "string" || !(await insideEngineFolders(p, (m) => shell.call(m)))) throw new Error("refused: outside the engine's folders");
-      }
+      if (w.name === "open" || w.name === "reveal" || w.name === "openVault")
+        return panelPathRequest(w.name, w.params, { call: (m) => shell.call(m), native, t: translator("en"), check });
       return handlers[w.name](w.params);
     };
     const refusalOf = async (name: string, request: Record<string, unknown>) => {
@@ -318,8 +315,32 @@ describe("a real engine's host requests on the panel's connection", () => {
       meanwhile = null;
       assert.equal(calls.filter((c) => c.name === "openPath").length, 2, "the swapped document was not opened");
       assert.deepEqual(await shell.call("host.pending", link()), []);
+
+      // The document swapped, after the application tested the engine's folders and before the check before
+      // opening, for a link to a plain document outside the data, library and project folders: no program, so the
+      // check passes it, but the folders are held again to the path it answers, and it is refused.
+      const outside = path.join(scratch, "elsewhere", "private-notes.md");
+      fs.mkdirSync(path.dirname(outside), { recursive: true });
+      fs.writeFileSync(outside, "# Private notes\n\nInvented, and outside every folder of the engine's.\n");
       fs.rmSync(openedPaths[0]);
       fs.writeFileSync(openedPaths[0], kept);
+      meanwhile = (p) => {
+        fs.rmSync(p);
+        fs.symlinkSync(outside, p);
+      };
+      await assert.rejects(
+        page.client.call("library.open", { assetId: asset!.id }),
+        /Only a file in the data, library or project folders is opened from the panel/,
+      );
+      meanwhile = null;
+      assert.equal(calls.filter((c) => c.name === "openPath").length, 2, "the document outside the folders was not opened");
+      assert.ok(!calls.some((c) => c.name === "openPath" && String(c.args).includes("elsewhere")));
+      assert.deepEqual(await shell.call("host.pending", link()), []);
+      fs.rmSync(openedPaths[0]);
+      fs.writeFileSync(openedPaths[0], kept);
+      // Restored, it opens again from the panel.
+      assert.deepEqual(await page.client.call("library.open", { assetId: asset!.id }), { ok: true });
+      assert.equal(calls.filter((c) => c.name === "openPath").length, 3);
     } finally {
       page.client.close();
       other.client.close();

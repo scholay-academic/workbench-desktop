@@ -25,7 +25,8 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { hostNames } from "./host.ts";
+import { hostHandlers, hostNames, type HostOptions, type Native } from "./host.ts";
+import type { MessageVars } from "./i18n.ts";
 
 export type HostName = (typeof hostNames)[number];
 
@@ -107,27 +108,66 @@ export function insideAny(file: string, roots: readonly string[]): boolean {
   });
 }
 
+/** A path with every link followed, or null when nothing is there. */
+export function realPathOrNull(p: string): string | null {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Whether a path the engine named for the panel's `open`, `reveal` or `openVault` lies in the engine's data folder,
- * its library folder or a project's folder. Links are resolved first, so a link in one of those folders that leads
- * out of them is not inside. The folders are asked of the engine (`engine.info`, `projects.list`) over the
- * application's own connection at each call. This is the application refusing more than the engine does, never
- * less: the engine has already refused a program (protocol README, "No program is opened or shown").
+ * The engine's folders, links followed: its data folder, its library folder and every project's folder, asked of
+ * the engine (`engine.info`, `projects.list`) over the application's own connection.
  */
-export async function insideEngineFolders(file: string, call: (method: string) => Promise<any>): Promise<boolean> {
-  const real = (p: string) => {
-    try {
-      return fs.realpathSync(p);
-    } catch {
-      return null;
-    }
-  };
-  const target = real(file);
-  if (!target) return false;
+export async function engineFolders(call: (method: string) => Promise<any>): Promise<string[]> {
   const info = (await call("engine.info")) as { dataDir?: string; libraryRoot?: string };
   const projects = (await call("projects.list")) as { root?: string }[];
-  const roots = [info.dataDir ?? "", info.libraryRoot ?? "", ...projects.map((p) => p.root ?? "")]
-    .map((r) => (r ? real(r) : null))
+  return [info.dataDir ?? "", info.libraryRoot ?? "", ...projects.map((p) => p.root ?? "")]
+    .map((r) => (r ? realPathOrNull(r) : null))
     .filter((r): r is string => !!r);
-  return insideAny(target, roots);
+}
+
+/**
+ * Whether a path the engine named for the panel's `open`, `reveal` or `openVault` lies in the engine's data folder,
+ * its library folder or a project's folder (`engineFolders`, asked at each call). Links are resolved first, so a
+ * link in one of those folders that leads out of them is not inside. This is the application refusing more than the
+ * engine does, never less: the engine has already refused a program (protocol README, "No program is opened or
+ * shown"). The panel's route applies the same test again to the path the check before opening answers (host.ts,
+ * `accept`), so a link swapped between the two is held to it too.
+ */
+export async function insideEngineFolders(file: string, call: (method: string) => Promise<any>, roots?: readonly string[]): Promise<boolean> {
+  const target = realPathOrNull(file);
+  if (!target) return false;
+  return insideAny(target, roots ?? (await engineFolders(call)));
+}
+
+/**
+ * Carry out the panel's `open`, `reveal` or `openVault` for a request the engine listed as waiting: the path must lie
+ * in the engine's folders (`insideEngineFolders`), and the same folders are held again to the path the check before
+ * opening answers, synchronously, between that check and the system's call (host.ts, `accept`). Either refusal is
+ * answered with "Only a file in the data, library or project folders is opened from the panel".
+ */
+export async function panelPathRequest(
+  fn: "open" | "reveal" | "openVault",
+  params: unknown,
+  o: {
+    call: (method: string) => Promise<any>;
+    native: Native;
+    t: (text: string, vars?: MessageVars) => string;
+    check?: HostOptions["check"];
+    refused?: HostOptions["refused"];
+    /** Told when the path is refused before the check, as outside the engine's folders. */
+    outside?: (path: unknown) => void;
+  },
+): Promise<unknown> {
+  const p = (params as { path?: unknown } | null)?.path;
+  const roots = await engineFolders(o.call);
+  if (typeof p !== "string" || !(await insideEngineFolders(p, o.call, roots))) {
+    o.outside?.(p ?? null);
+    throw new Error(o.t("Only a file in the data, library or project folders is opened from the panel"));
+  }
+  const h = hostHandlers(o.native, o.t, { check: o.check, refused: o.refused, accept: (_fn, real) => insideAny(real, roots) });
+  return h[fn](params);
 }

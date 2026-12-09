@@ -83,7 +83,7 @@ describe("a real engine's open requests, checked again by the application", () =
         return checkBeforeOpening(p);
       },
       // As main.ts notes a refusal with the recorder.
-      refused: (e) => native.note({ refusedBeforeOpening: e.function, path: e.path, missing: e.check.missing, reason: "reason" in e.check ? e.check.reason : null }),
+      refused: (e) => "check" in e && native.note({ refusedBeforeOpening: e.function, path: e.path, missing: e.check.missing, reason: "reason" in e.check ? e.check.reason : null }),
     });
     const shell = new EngineLink({
       dataDir: data,
