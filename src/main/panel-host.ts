@@ -16,8 +16,14 @@
  *
  * What the page can still do: answer a request the engine is waiting on early, with the system's dialog or the
  * engine's own path, which is what the engine asked for. It cannot make the application open a path the engine did
- * not name. Kept free of Electron so it is tested in Node.
+ * not name, but the engine names paths a page can lead it to (an imported file, an analysis's output), so `open`,
+ * `reveal` and `openVault` are further held to the engine's own folders (`insideAny`; docs/decisions.md, 4).
+ *
+ * The watch is lost when the debugger detaches: a socket that was open then is never announced again
+ * (`webSocketCreated` fired before), so `PanelWatch` attaches again and has the panel reconnect, so that its socket
+ * and its `initialize` are seen anew. Kept free of Electron so it is tested in Node.
  */
+import path from "node:path";
 import { hostNames } from "./host.ts";
 
 export type HostName = (typeof hostNames)[number];
@@ -47,6 +53,8 @@ export class PanelHostRequests {
   private sockets = new Map<string, { connection: string | null; initializeId: Id | null }>();
   private waiting = new Map<string, Waiting>();
   private listeners = new Set<() => void>();
+  /** At most this many calls wait for their frame at once; more are refused at once (a page cannot pile them up). */
+  static readonly maxWaitingCalls = 16;
 
   /** `rpcUrl` gives the door's WebSocket address (`ws://127.0.0.1:<port>/rpc`), or null when no door is open. */
   constructor(private rpcUrl: () => string | null) {}
@@ -127,7 +135,7 @@ export class PanelHostRequests {
    */
   async takeWhenSeen(name: unknown, request: PageRequest, ms = 2000): Promise<Waiting | null> {
     const now = this.take(name, request);
-    if (now || !isId(request?.id)) return now;
+    if (now || !isId(request?.id) || this.listeners.size >= PanelHostRequests.maxWaitingCalls) return now;
     return new Promise((resolve) => {
       const done = (w: Waiting | null) => {
         clearTimeout(timer);
@@ -151,3 +159,109 @@ export class PanelHostRequests {
 
 /** The door's WebSocket address for its origin (`http://127.0.0.1:<port>` gives `ws://127.0.0.1:<port>/rpc`). */
 export const rpcUrlOf = (doorOrigin: string | null) => (doorOrigin ? `${doorOrigin.replace(/^http:/, "ws:")}/rpc` : null);
+
+/** The part of Electron's `webContents.debugger` the watch uses. */
+export interface Debugger {
+  isAttached(): boolean;
+  attach(version: string): void;
+  sendCommand(method: string, params?: object): Promise<unknown>;
+  on(event: "message", listener: (event: unknown, method: string, params: any) => void): unknown;
+  on(event: "detach", listener: (event: unknown, reason: string) => void): unknown;
+}
+
+/**
+ * Keeps the panel view's debugger attached and feeds `requests` from its Network events.
+ *
+ * Chromium announces a WebSocket once, when it is created. So whenever the watch was lost (the debugger detached, or
+ * did not attach at first) and comes back, a socket the panel opened meanwhile is unknown to it and every call on it
+ * would be refused. The watch therefore calls `reconnect` (the application loads the panel again) once the Network
+ * domain is on again, so the panel's new socket and its `initialize` are seen. An attach that fails is tried again,
+ * waiting longer each time (up to `maxDelayMs`), as long as the view lives.
+ */
+export class PanelWatch {
+  private blind = false;
+  private delay: number;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private dbg: Debugger,
+    private requests: PanelHostRequests,
+    private o: {
+      /** Load the panel again, so its socket to the door is opened anew; a no-op when nothing is shown. */
+      reconnect: () => void;
+      alive: () => boolean;
+      log?: (text: string) => void;
+      firstDelayMs?: number;
+      maxDelayMs?: number;
+    },
+  ) {
+    this.delay = o.firstDelayMs ?? 500;
+    dbg.on("message", (_event, method, p) => {
+      if (method === "Network.webSocketCreated") requests.socketCreated(p?.requestId, p?.url);
+      else if (method === "Network.webSocketFrameReceived") requests.frameReceived(p?.requestId, p?.response?.opcode, p?.response?.payloadData);
+      else if (method === "Network.webSocketFrameSent") requests.frameSent(p?.requestId, p?.response?.opcode, p?.response?.payloadData);
+      else if (method === "Network.webSocketClosed") requests.socketClosed(p?.requestId);
+    });
+    dbg.on("detach", (_event, reason) => {
+      // Developer tools took over, or the view is going: forget what was seen, attach again while the view lives.
+      requests.clear();
+      this.blind = true;
+      this.o.log?.(`panel watch: the debugger detached (${reason}); attaching again`);
+      this.later();
+    });
+  }
+
+  /** Whether the watch sees the panel's sockets now. */
+  get watching() {
+    return !this.blind && this.dbg.isAttached();
+  }
+
+  /** Attach and turn the Network domain on; on success after the watch was lost, have the panel reconnect. */
+  async attach(): Promise<boolean> {
+    this.timer = null;
+    if (!this.o.alive()) return false;
+    try {
+      if (!this.dbg.isAttached()) this.dbg.attach("1.3");
+      await this.dbg.sendCommand("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
+    } catch (e: any) {
+      this.blind = true;
+      this.o.log?.(`panel watch: the debugger did not attach: ${e?.message ?? e}`);
+      this.later();
+      return false;
+    }
+    this.delay = this.o.firstDelayMs ?? 500;
+    if (this.blind) {
+      this.blind = false;
+      this.requests.clear();
+      this.o.reconnect();
+    }
+    return true;
+  }
+
+  private later() {
+    if (this.timer || !this.o.alive()) return;
+    const wait = this.delay;
+    this.delay = Math.min(this.delay * 2, this.o.maxDelayMs ?? 10_000);
+    this.timer = setTimeout(() => void this.attach(), wait);
+  }
+
+  /** Stop trying (the view is gone). */
+  stop() {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+}
+
+/**
+ * Whether `file` lies in one of `roots` (or is one), compared after both are made absolute and normalised. The
+ * caller resolves links first (`fs.realpathSync`), so a link inside a root that points out of it is not inside.
+ */
+export function insideAny(file: string, roots: readonly string[]): boolean {
+  if (!path.isAbsolute(file)) return false;
+  const f = path.resolve(file);
+  return roots.some((r) => {
+    if (!r || !path.isAbsolute(r)) return false;
+    const root = path.resolve(r);
+    return f === root || f.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  });
+}

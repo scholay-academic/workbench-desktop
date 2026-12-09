@@ -3,11 +3,11 @@
  * `scholay.sessionToken`, where the door's own sign-in page leaves it and where the panel reads it; the token is
  * never in an address.
  *
- * It puts `window.scholayHost` in the page, the host interface workbench-web's docs/embedding.md defines: the six
- * host functions and `sessionToken()`. Each host function passes on only the name and the request it says it
- * answers (`{ id, name, connection }`), never the page's params: the main process answers only a host request the
- * engine sent on the panel's own connection and is still waiting on, with the params the engine sent
- * (src/main/panel-host.ts; docs/decisions.md, 4). Nothing of Node or of Electron reaches the page.
+ * It puts `window.scholayHost` in the page, the host interface workbench-web's docs/embedding.md defines:
+ * `sessionToken()`, and in an unpackaged build the six host functions (docs/decisions.md, 4). Each host function
+ * passes on only the name and the request it says it answers (`{ id, name, connection }`), never the page's params:
+ * the main process answers only a host request the engine sent on the panel's own connection and is still waiting
+ * on, with the params the engine sent (src/main/panel-host.ts). Nothing of Node or of Electron reaches the page.
  */
 import { contextBridge, ipcRenderer } from "electron";
 
@@ -27,15 +27,31 @@ function plainRequest(r: unknown) {
   return { id: plain(o.id), name: plain(o.name), connection: plain(o.connection) };
 }
 
-const ask = (name: string) => (_params: unknown, request: unknown) => ipcRenderer.invoke("desktop:host", name, plainRequest(request));
+/** The main process answers `{ value }` or `{ error }`; an error is thrown with its text alone (already translated). */
+const ask = (name: string) => async (_params: unknown, request: unknown) => {
+  const r = await ipcRenderer.invoke("desktop:host", name, plainRequest(request));
+  if (r && typeof r === "object" && "value" in r) return r.value;
+  throw new Error(typeof r?.error === "string" ? r.error : "Not allowed");
+};
+
+let bridge = false;
+try {
+  bridge = ipcRenderer.sendSync("desktop:host-bridge") === true;
+} catch {
+  bridge = false;
+}
 
 contextBridge.exposeInMainWorld("scholayHost", {
-  pickFiles: ask("pickFiles"),
-  pickSavePath: ask("pickSavePath"),
-  confirm: ask("confirm"),
-  open: ask("open"),
-  reveal: ask("reveal"),
-  openVault: ask("openVault"),
+  ...(bridge
+    ? {
+        pickFiles: ask("pickFiles"),
+        pickSavePath: ask("pickSavePath"),
+        confirm: ask("confirm"),
+        open: ask("open"),
+        reveal: ask("reveal"),
+        openVault: ask("openVault"),
+      }
+    : {}),
   /** The door's token as the main process holds it now: after the engine came back, its door's fresh one. */
   sessionToken: () => ipcRenderer.invoke("desktop:panel-token-now"),
 });

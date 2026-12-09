@@ -75,6 +75,14 @@ try {
       { waitText: "recorder-picked" },
       { sleep: 500 },
       { shot: path.join(out, "desktop-host-request.png") },
+      // The debugger detached (as the developer tools would take it) and attached again: the panel is loaded again,
+      // and a second "Import files…" still reaches the recorder.
+      { detachWatch: true },
+      { route: "#/library" },
+      { waitFor: '[aria-label="Import files…"]' },
+      { click: '[aria-label="Import files…"]' },
+      { sleep: 3000 },
+      { shot: path.join(out, "desktop-host-request-after-detach.png") },
     ]),
   );
 
@@ -100,10 +108,15 @@ try {
       const log = fs.readFileSync(path.join(recordDir, "host-calls.jsonl"), "utf8");
       fs.copyFileSync(path.join(recordDir, "host-calls.jsonl"), path.join(out, "host-calls.jsonl"));
       const entries = log.trim().split("\n").map((l) => JSON.parse(l));
-      const panel = entries.find((e) => e.panel === "pickFiles");
-      const dialog = entries.find((e) => e.native === "showOpenDialog");
-      if (!panel?.answered || !dialog) throw new Error(`the panel's pickFiles did not reach the recorder: ${log}`);
-      console.log(JSON.stringify({ hostRequest: { panel, dialog } }));
+      const panel = entries.filter((e) => e.panel === "pickFiles");
+      const dialog = entries.filter((e) => e.native === "showOpenDialog");
+      // Once before the debugger detached and once after it attached again.
+      if (panel.length !== 2 || !panel.every((e) => e.answered) || dialog.length !== 2)
+        throw new Error(`the panel's pickFiles did not reach the recorder before and after the detach: ${log}`);
+      // The forged call the window's check made (an open the engine never sent) was refused.
+      const forged = entries.find((e) => e.panel === "open");
+      if (!forged || forged.answered || entries.some((e) => e.native === "openPath")) throw new Error(`a forged open was not refused: ${log}`);
+      console.log(JSON.stringify({ hostRequest: { panel, dialog, forged } }));
     }
   }
   if (fs.existsSync(path.join(data, "serve.json"))) throw new Error("the served door the application opened is still open after it quit");

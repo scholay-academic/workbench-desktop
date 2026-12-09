@@ -51,5 +51,9 @@ if (fs.existsSync(path.join(panelDir, "index.html"))) {
   const webviewOnly = (rel) => rel === "webview" || rel.startsWith(`webview${path.sep}`) || rel.startsWith("webview-html");
   fs.cpSync(panelDir, path.join(carried, "panel"), { recursive: true, filter: (src) => !webviewOnly(path.relative(panelDir, src)) });
   console.log(`panel from ${panelDir}`);
-} else console.log(`no built panel at ${panelDir}: the window will show what the served door serves`);
+} else {
+  // An application without its panel would show only what a door opened elsewhere serves: never build one.
+  console.error(`No built panel at ${panelDir} (run npm run sync:panel, or set SCHOLAY_PANEL_DIR)`);
+  process.exit(1);
+}
 console.log(`engine from ${engineDir}`);

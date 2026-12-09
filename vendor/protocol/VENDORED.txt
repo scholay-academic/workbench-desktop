@@ -1,0 +1,2 @@
+@scholay-workbench/protocol 1.0.0, built from packages/protocol of https://github.com/scholay-workbench/workbench
+at commit b0dcd806f0dc6a24a418c7c6dd898f4b6216a078, by scripts/sync-protocol.mjs.

@@ -82,6 +82,14 @@ try {
       "",
     ].join("\n"),
   );
+  fs.writeFileSync(
+    path.join(to, "VENDORED.txt"),
+    [
+      `@scholay-workbench/protocol ${pkg.version}, built from packages/protocol of https://github.com/scholay-workbench/workbench`,
+      `at commit ${commit}${git("status", "--porcelain", "--untracked-files=no", ".") ? " (with uncommitted changes in packages/protocol)" : ""}, by scripts/sync-protocol.mjs.`,
+      "",
+    ].join("\n"),
+  );
   const files = fs.readdirSync(path.join(to, "dist")).length;
   console.log(`vendor/protocol: ${pkg.name} ${pkg.version}, ${files} files in dist/, from ${from}${commit ? ` at ${commit.slice(0, 7)}` : ""}`);
   console.log("Run npm install so node_modules links the new copy.");

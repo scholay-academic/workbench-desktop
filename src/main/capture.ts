@@ -1,7 +1,9 @@
 /**
  * For checks only (`--capture-plan <file>`, unpackaged builds): steps taken in the panel's page after the window's
  * first picture, each a plain action (go to a route, wait for an element or a text, click an element, wait a while,
- * take a picture). A step reads or clicks the page as a person would; it calls no operation itself.
+ * take a picture). A step reads or clicks the page as a person would; it calls no operation itself. One step acts on
+ * the application instead: `detachWatch` detaches the panel view's debugger, as the developer tools would, and waits
+ * until the watch is back and the panel loaded again (src/main/panel-host.ts, PanelWatch).
  *
  *   [{ "route": "#/library" }, { "waitFor": "[aria-label=\"Import files…\"]" }, { "click": "[aria-label=\"Import files…\"]" },
  *    { "waitText": "paper.pdf" }, { "shot": "/abs/library.png" }]
@@ -13,11 +15,13 @@ export type Step =
   | { click: string }
   | { sleep: number }
   | { shot: string }
-  | { probe: string };
+  | { probe: string }
+  | { detachWatch: true };
 
 export type Page = {
   run<T>(script: string): Promise<T>;
   shot(file: string): Promise<void>;
+  detachWatch?(): Promise<unknown>;
 };
 
 export function readPlan(text: string): Step[] {
@@ -25,7 +29,7 @@ export function readPlan(text: string): Step[] {
   if (!Array.isArray(plan)) throw new Error("A capture plan is a list of steps");
   for (const s of plan) {
     const keys = s && typeof s === "object" ? Object.keys(s).filter((k) => k !== "timeoutMs") : [];
-    if (keys.length !== 1 || !["route", "waitFor", "waitText", "click", "sleep", "shot", "probe"].includes(keys[0]))
+    if (keys.length !== 1 || !["route", "waitFor", "waitText", "click", "sleep", "shot", "probe", "detachWatch"].includes(keys[0]))
       throw new Error(`Not a capture step: ${JSON.stringify(s)}`);
   }
   return plan;
@@ -58,6 +62,9 @@ export async function runPlan(plan: Step[], page: Page): Promise<Record<string, 
     else if ("shot" in step) {
       await page.shot(step.shot);
       seen.push({ shot: step.shot });
+    } else if ("detachWatch" in step) {
+      if (!page.detachWatch) throw new Error("this page cannot detach its watch");
+      seen.push({ detachWatch: await page.detachWatch() });
     } else if ("probe" in step)
       seen.push({
         probe: step.probe,

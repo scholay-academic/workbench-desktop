@@ -3,11 +3,12 @@
 // `dist/` (index.html, app.js, app.css and their licences) and has the engine's served door serve it
 // (`engine.serve` with that folder; docs/decisions.md, 2). It moves to a published package once there is one.
 //
-//   npm run sync:panel -- <scholay-workbench-panel-<version>.tgz, or an unpacked package folder>
+//   npm run sync:panel -- <scholay-workbench-panel-<version>.tgz, or an unpacked package folder> --source <workbench-web checkout>
 //
 // The package is taken as it is: nothing in it is changed. A package whose name is not @scholay-workbench/panel, or
-// that holds no dist/index.html, is refused. VENDORED.txt records the tarball's SHA-256, so a later copy can be
-// compared with the pack it came from.
+// that holds no dist/index.html, is refused. VENDORED.txt records the tarball's SHA-256 and the commit the
+// workbench-web checkout it was packed in stood at (`--source`, required; a checkout with uncommitted changes is
+// refused), so a later copy can be compared with the pack and the sources it came from.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -16,9 +17,26 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-const given = process.argv[2];
-if (!given) {
-  console.error("Give the panel's package: the .tgz from workbench-web's `npm run pack:panel`, or an unpacked package folder.");
+const args = process.argv.slice(2);
+const at = args.indexOf("--source");
+const sourceCheckout = at >= 0 ? args[at + 1] : null;
+const given = args.filter((_, i) => i !== at && i !== at + 1)[0];
+if (!given || !sourceCheckout) {
+  console.error("Give the panel's package (the .tgz from workbench-web's `npm run pack:panel`, or an unpacked package folder) and --source <the workbench-web checkout it was packed in>.");
+  process.exit(1);
+}
+const git = (...a) => execFileSync("git", ["-C", path.resolve(sourceCheckout), ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+let commit = "";
+let dirty = "";
+try {
+  commit = git("rev-parse", "HEAD");
+  dirty = git("status", "--porcelain", "--untracked-files=no");
+} catch {
+  console.error(`${sourceCheckout} is not a git checkout`);
+  process.exit(1);
+}
+if (dirty) {
+  console.error(`${sourceCheckout} has uncommitted changes; pack the panel from a clean checkout so its commit says what it holds.`);
   process.exit(1);
 }
 const source = path.resolve(given);
@@ -54,11 +72,12 @@ try {
     [
       `@scholay-workbench/panel ${pkg.version}, from workbench-web (${String(pkg.repository?.url ?? "").replace(/^git\+/, "")}),`,
       `copied as packed by its scripts/pack.mjs, by scripts/sync-panel.mjs. Nothing in it was changed.`,
+      `Packed in a workbench-web checkout at commit ${commit} (no uncommitted changes).`,
       digest ? `Tarball SHA-256: ${digest}` : "Copied from an unpacked package folder (no tarball digest).",
       "",
     ].join("\n"),
   );
-  console.log(`vendor/panel: ${pkg.name} ${pkg.version}${digest ? `, tarball sha256 ${digest.slice(0, 12)}…` : ""}`);
+  console.log(`vendor/panel: ${pkg.name} ${pkg.version} from ${commit.slice(0, 7)}${digest ? `, tarball sha256 ${digest.slice(0, 12)}…` : ""}`);
   console.log("Run npm install so node_modules links the new copy.");
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });

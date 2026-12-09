@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { connectWebSocket } from "@scholay-workbench/protocol/websocket";
-import { PanelHostRequests, rpcUrlOf } from "../src/main/panel-host.ts";
+import { PanelHostRequests, PanelWatch, insideAny, rpcUrlOf, type Debugger } from "../src/main/panel-host.ts";
 import { EngineLink, readLock } from "../src/main/engine-link.ts";
 import { hostHandlers, type Native } from "../src/main/host.ts";
 import { translator } from "../src/main/i18n.ts";
@@ -101,6 +101,138 @@ describe("which calls of the page are answered", () => {
     assert.equal(dev.recordHost, "/tmp/rec");
     assert.throws(() => readPlan(JSON.stringify([{ eval: "alert(1)" }])), /Not a capture step/);
     assert.equal(readPlan(JSON.stringify([{ route: "#/projects" }, { waitFor: ".x", timeoutMs: 5 }])).length, 2);
+  });
+});
+
+/** Stands for Electron's webContents.debugger: events are emitted by hand; attach may be made to fail. */
+class FakeDebugger implements Debugger {
+  attached = false;
+  failAttach = 0;
+  enabled = 0;
+  private handlers: Record<string, ((...a: any[]) => void)[]> = {};
+  isAttached() {
+    return this.attached;
+  }
+  attach() {
+    if (this.failAttach > 0) {
+      this.failAttach--;
+      throw new Error("Another debugger is already attached");
+    }
+    this.attached = true;
+  }
+  async sendCommand(method: string) {
+    if (!this.attached) throw new Error("not attached");
+    if (method === "Network.enable") this.enabled++;
+    return {};
+  }
+  on(event: string, listener: (...a: any[]) => void) {
+    (this.handlers[event] ??= []).push(listener);
+    return this;
+  }
+  emit(method: string, params: unknown) {
+    for (const h of this.handlers.message ?? []) h({}, method, params);
+  }
+  detach(reason = "Replaced with devtools client") {
+    this.attached = false;
+    for (const h of this.handlers.detach ?? []) h({}, reason);
+  }
+}
+const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+describe("the watch after the debugger detaches", () => {
+  /** The panel's page: a socket to the door, its initialize answered with connection c7, opened again on reconnect. */
+  function panel(dbg: FakeDebugger) {
+    let n = 0;
+    const open = () => {
+      const s = `sock-${++n}`;
+      dbg.emit("Network.webSocketCreated", { requestId: s, url: rpc });
+      dbg.emit("Network.webSocketFrameSent", { requestId: s, response: { opcode: 1, payloadData: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) } });
+      dbg.emit("Network.webSocketFrameReceived", { requestId: s, response: { opcode: 1, payloadData: JSON.stringify({ jsonrpc: "2.0", id: 1, result: { connection: `c${n}` } }) } });
+      return { socket: s, connection: `c${n}` };
+    };
+    return { open, get count() { return n; } };
+  }
+  const ask = (dbg: FakeDebugger, socket: string, id: string) =>
+    dbg.emit("Network.webSocketFrameReceived", { requestId: socket, response: { opcode: 1, payloadData: hostRequest(id, "host/pickFiles", { multiple: true }) } });
+
+  test("a detach followed by a re-attach has the panel reconnect, and its new socket's requests are answered", async () => {
+    const dbg = new FakeDebugger();
+    const requests = new PanelHostRequests(() => rpc);
+    const page = panel(dbg);
+    let current = { socket: "", connection: "" };
+    let reconnects = 0;
+    const watch = new PanelWatch(dbg, requests, { reconnect: () => { reconnects++; current = page.open(); }, alive: () => true, firstDelayMs: 10 });
+    assert.equal(await watch.attach(), true);
+    assert.equal(reconnects, 0, "the first attach comes before the panel loads: nothing to reconnect");
+    current = page.open();
+    ask(dbg, current.socket, "engine-1");
+    assert.ok(requests.take("pickFiles", { id: "engine-1", connection: current.connection }));
+
+    const before = current;
+    dbg.detach();
+    assert.equal(watch.watching, false);
+    // While detached, nothing is answered, even a request the engine sent on the old socket before.
+    assert.equal(requests.take("pickFiles", { id: "engine-1", connection: before.connection }), null);
+    await sleepMs(60);
+    assert.equal(dbg.attached, true, "attached again");
+    assert.equal(dbg.enabled, 2, "the Network domain is on again");
+    assert.equal(reconnects, 1, "the panel was loaded again");
+    assert.equal(watch.watching, true);
+    assert.notEqual(current.socket, before.socket);
+    ask(dbg, current.socket, "engine-1");
+    const got = requests.take("pickFiles", { id: "engine-1", connection: current.connection });
+    assert.deepEqual(got?.params, { multiple: true }, "a request on the new socket is answered");
+    // Frames still arriving on the old socket (never announced again) are not taken.
+    ask(dbg, before.socket, "engine-2");
+    assert.equal(requests.take("pickFiles", { id: "engine-2", connection: before.connection }), null);
+    watch.stop();
+  });
+
+  test("an attach that fails is tried again until it holds, and then the panel reconnects", async () => {
+    const dbg = new FakeDebugger();
+    dbg.failAttach = 2;
+    const requests = new PanelHostRequests(() => rpc);
+    let reconnects = 0;
+    const logs: string[] = [];
+    const watch = new PanelWatch(dbg, requests, { reconnect: () => reconnects++, alive: () => true, firstDelayMs: 10, log: (t) => logs.push(t) });
+    assert.equal(await watch.attach(), false);
+    await sleepMs(100);
+    assert.equal(dbg.attached, true);
+    assert.equal(reconnects, 1, "the panel loaded while nothing was watched is loaded again");
+    assert.equal(logs.filter((l) => l.includes("did not attach")).length, 2);
+    watch.stop();
+  });
+
+  test("a view that is gone is not attached again", async () => {
+    const dbg = new FakeDebugger();
+    let alive = true;
+    const watch = new PanelWatch(dbg, new PanelHostRequests(() => rpc), { reconnect: () => {}, alive: () => alive, firstDelayMs: 10 });
+    await watch.attach();
+    alive = false;
+    dbg.detach("target closed");
+    await sleepMs(50);
+    assert.equal(dbg.attached, false);
+  });
+});
+
+describe("limits", () => {
+  test("only so many calls wait for their frame at once; more are refused at once", async () => {
+    const w = watcher();
+    const waiting = Array.from({ length: PanelHostRequests.maxWaitingCalls }, (_, i) => w.takeWhenSeen("pickFiles", { id: `engine-${100 + i}`, connection: "c7" }, 300));
+    const t0 = Date.now();
+    assert.equal(await w.takeWhenSeen("pickFiles", { id: "engine-999", connection: "c7" }, 300), null);
+    assert.ok(Date.now() - t0 < 100, "refused without waiting");
+    assert.deepEqual(await Promise.all(waiting), waiting.map(() => null));
+  });
+
+  test("a path is inside the engine's folders only when it lies under one of them", () => {
+    const roots = ["/data", "/Library", "/projects/paper"];
+    assert.equal(insideAny("/projects/paper/out/thesis.pdf", roots), true);
+    assert.equal(insideAny("/data", roots), true);
+    assert.equal(insideAny("/projects/paper-2/run.command", roots), false, "a sibling whose name starts the same");
+    assert.equal(insideAny("/projects/paper/../../Applications/Calculator.app", roots), false);
+    assert.equal(insideAny("relative/file.pdf", roots), false);
+    assert.equal(insideAny("/Applications/Calculator.app", roots), false);
   });
 });
 
