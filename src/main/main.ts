@@ -2,8 +2,8 @@
  * The application's main process: one window over the engine. On start it finds or starts the one engine for
  * its data folder, opens the served door through door 1, and shows two views: the project's files (its own page,
  * read through operations) and the panel the door serves, behind the door's token. It answers the engine's host
- * requests with the system's dialogs: those on its own connection and, in an unpackaged build only, those on the
- * panel's that the panel passes to `window.scholayHost` and that the engine is still waiting on
+ * requests with the system's dialogs: those on its own connection, and those on the panel's that the panel passes to
+ * `window.scholayHost` and that the engine, asked with `host.pending`, says it is still waiting on
  * (src/main/panel-host.ts; docs/decisions.md, 4). It holds no rule.
  */
 import fs from "node:fs";
@@ -13,7 +13,7 @@ import { EngineLink, type Runtime } from "./engine-link.ts";
 import { EngineSupervisor } from "./supervisor.ts";
 import { filesBridge, filesRequests } from "./files.ts";
 import { hostHandlers, hostNames, type Native } from "./host.ts";
-import { PanelHostRequests, PanelWatch, insideAny, rpcUrlOf } from "./panel-host.ts";
+import { PanelHostCheck, insideEngineFolders, type Pending, type Refusal } from "./panel-host.ts";
 import { recordingNative } from "./recorder.ts";
 import { readPlan, runPlan } from "./capture.ts";
 import { resolveLocale, translator } from "./i18n.ts";
@@ -44,15 +44,6 @@ const locale = resolveLocale(options.locale ? [options.locale] : app.getPreferre
 // A language named for a check reaches the panel's pages too (navigator.language).
 if (options.locale) app.commandLine.appendSwitch("lang", options.locale);
 const t = translator(locale);
-
-/**
- * The panel's host bridge (`window.scholayHost`'s six host functions) is on in an unpackaged build only.
- * workbench-web's docs/embedding.md says no host bridge may ship until the engine can say which host requests wait
- * on a connection; this application checks against the panel's own traffic instead (docs/decisions.md, 4), and
- * whether that may ship in a release is the person's decision, not yet taken. A packaged application gives the
- * panel only `sessionToken()`, and the panel answers host requests with the browser's means.
- */
-const hostBridge = !app.isPackaged;
 
 // One application per profile. A second launch hands over its data folder, so the first can say when it differs.
 if (!app.requestSingleInstanceLock({ dataDir: options.dataDir })) app.quit();
@@ -107,29 +98,25 @@ let shownDoor: string | null = null;
 
 const doorOrigin = () => supervisor.door?.origin ?? null;
 
-/** The host requests the engine sent on the panel's own sockets and still waits on, seen through the view's debugger. */
-const panelRequests = new PanelHostRequests(() => rpcUrlOf(doorOrigin()));
-
 /**
- * Watch the panel's WebSockets to the door with the view's debugger (Chromium's Network domain), so a call to
- * `window.scholayHost` is answered only for a host request the engine sent there. While the debugger is not
- * attached nothing is seen and every such call is refused; once it is attached again the panel is loaded again, so
- * its socket is seen anew (PanelWatch).
+ * A call to `window.scholayHost` is carried out only for a host request the engine lists as waiting on the
+ * connection the page names, with the key the engine gave that connection (`host.pending`, asked over the
+ * application's own door 1 connection, never through the page).
  */
-let panelWatch: PanelWatch | null = null;
-function watchPanelSockets(contents: WebContents) {
-  panelWatch?.stop();
-  panelWatch = new PanelWatch(contents.debugger, panelRequests, {
-    reconnect: () => {
-      if (shownDoor) loadPanel();
-    },
-    alive: () => !contents.isDestroyed(),
-    log: (text) => {
-      if (!contents.isDestroyed() && !quitting) console.error(text);
-    },
-  });
-  void panelWatch.attach();
-}
+const panelCheck = new PanelHostCheck(async (connection, key) => {
+  const link = supervisor.link;
+  if (!link?.door) throw new Error("The engine could not be reached");
+  return link.call<Pending[]>("host.pending", { connection, key });
+});
+/** What the page is told when its call is not carried out, in the person's language. */
+const refusalText = (r: Refusal): string =>
+  ({
+    malformed: t("Not allowed"),
+    refused: t("The engine does not know this connection"),
+    "not-waiting": t("The engine is not waiting for this answer"),
+    busy: t("Too many requests from the panel at once"),
+    unreachable: t("The engine could not be reached"),
+  })[r];
 
 function layout() {
   if (!win || !filesView || !panelView) return;
@@ -195,7 +182,6 @@ function createWindow() {
     (url) => mayNavigate(url, doorOrigin()),
     (url) => externalLink(url, doorOrigin()),
   );
-  watchPanelSockets(panelView.webContents);
   win.contentView.addChildView(filesView);
   win.contentView.addChildView(panelView);
   win.on("resize", layout);
@@ -222,7 +208,6 @@ function loadPanel() {
   const door = supervisor.door;
   if (!panelView || !door) return;
   shownDoor = `${door.origin} ${door.token}`;
-  panelRequests.clear();
   // The address carries no token: the header and the session storage do (panel-preload).
   void panelView.webContents.loadURL(doorRoot(door.url));
 }
@@ -273,29 +258,35 @@ function wireIpc() {
   ipcMain.handle("desktop:panel-token-now", (event) =>
     from(event, panelView, (u) => mayNavigate(u, doorOrigin())) ? (supervisor.door?.token ?? null) : null,
   );
-  // Whether the preload puts the six host functions in the page (an unpackaged build only).
-  ipcMain.on("desktop:host-bridge", (event) => {
-    event.returnValue = hostBridge && from(event, panelView, (u) => mayNavigate(u, doorOrigin()));
-  });
-  // scholayHost.<name>(params, request): answered only for a host request the engine sent on the panel's own
-  // socket and still waits on, with the engine's params; the page's params never reach the handler. The answer is
-  // `{ value }` or `{ error }`, so the page sees the translated text without Electron's own wording around it.
+  // scholayHost.<name>(params, request): carried out only for a host request the engine lists as waiting on the
+  // connection the page names, with that connection's key (host.pending), and with the engine's params; the page's
+  // params never reach the handler. The answer is `{ value }` or `{ error }`, so the page sees the translated text
+  // without Electron's own wording around it.
   ipcMain.handle("desktop:host", async (event, name: unknown, request: unknown) => {
     const fromPanel = () => from(event, panelView, (u) => mayNavigate(u, doorOrigin()));
-    if (!hostBridge || !fromPanel()) return { error: t("Not allowed") };
+    if (!fromPanel()) return { error: t("Not allowed") };
     const door = doorOrigin();
-    const waiting = await panelRequests.takeWhenSeen(name, (request ?? {}) as Record<string, unknown>);
-    // The wait may take a moment: the sender must still be the panel, at the same door.
+    const checked = await panelCheck.take(name, (request ?? {}) as Record<string, unknown>);
+    // The engine's answer may take a moment: the sender must still be the panel, at the same door.
     const same = fromPanel() && doorOrigin() === door;
-    recorder?.note({ panel: name, request, answered: !!waiting && same, engineParams: waiting?.params ?? null });
+    const waiting = "request" in checked ? checked.request : null;
+    const { key: _key, ...shown } = (request ?? {}) as Record<string, unknown>;
+    recorder?.note({
+      panel: name,
+      request: { ...shown, key: typeof _key === "string" && _key ? "given" : null },
+      answered: !!waiting && same,
+      refused: "refused" in checked ? checked.refused : null,
+      engineParams: waiting?.params ?? null,
+    });
     if (!same) return { error: t("Not allowed") };
-    if (!waiting) return { error: t("The engine is not waiting for this answer") };
+    if (!waiting) return { error: refusalText("refused" in checked ? checked.refused : "not-waiting") };
     const handler = (host as Record<string, (p: unknown) => unknown>)[waiting.name];
     if (!(hostNames as readonly string[]).includes(waiting.name) || typeof handler !== "function") return { error: t("Not allowed") };
     try {
       if (waiting.name === "open" || waiting.name === "reveal" || waiting.name === "openVault") {
         const p = (waiting.params as { path?: unknown } | null)?.path;
-        if (typeof p !== "string" || !(await insideEngineFolders(p))) {
+        const link = supervisor.link;
+        if (typeof p !== "string" || !link?.door || !(await insideEngineFolders(p, (m) => link.call(m)))) {
           recorder?.note({ panel: name, refused: "outside the engine's folders", path: p ?? null });
           return { error: t("Only a file in the data, library or project folders is opened from the panel") };
         }
@@ -322,30 +313,6 @@ function wireIpc() {
     const bridge = files() as Record<string, (p: any) => Promise<unknown>>;
     return bridge[kind]((params ?? {}) as any);
   });
-}
-
-/**
- * Whether a path the engine named for the panel's `open`, `reveal` or `openVault` lies in the engine's data folder,
- * its library folder or a project's folder (embedding.md's interim limit for a host bridge). Links are resolved
- * first, so a link in one of those folders that leads out of them is not inside. The folders are asked of the
- * engine over the application's own connection each time.
- */
-async function insideEngineFolders(file: string): Promise<boolean> {
-  const link = supervisor.link;
-  if (!link?.door) return false;
-  const real = (p: string) => {
-    try {
-      return fs.realpathSync(p);
-    } catch {
-      return null;
-    }
-  };
-  const target = real(file);
-  if (!target) return false;
-  const info = await link.call<{ dataDir: string; libraryRoot: string }>("engine.info");
-  const projects = await link.call<{ root?: string }[]>("projects.list");
-  const roots = [info.dataDir, info.libraryRoot, ...projects.map((p) => p.root ?? "")].map((r) => (r ? real(r) : null)).filter((r): r is string => !!r);
-  return insideAny(target, roots);
 }
 
 /** Send the token to the served door, in a header, on every request to its origin and to no other. */
@@ -455,7 +422,7 @@ app.whenReady().then(async () => {
         // page sees the refusal's own text.
         const page = supervisor.door
           ? await panelView!.webContents.executeJavaScript(
-              `(async () => { const s = document.createElement("script"); s.textContent = "window.__injected = true"; document.head.appendChild(s); const h = window.scholayHost; let forged = null; if (h && typeof h.open === "function") { try { await h.open({ path: "/System/Applications/Calculator.app" }, { id: "engine-999", name: "open", connection: "forged" }); forged = "answered"; } catch (e) { forged = String(e && e.message); } } return { scholayHost: h ? Object.keys(h).sort() : null, forged, oldBridge: typeof window.scholayDesktop, require: typeof window.require, injectedRan: window.__injected === true, token: !!sessionStorage.getItem("scholay.sessionToken") }; })()`,
+              `(async () => { const s = document.createElement("script"); s.textContent = "window.__injected = true"; document.head.appendChild(s); const h = window.scholayHost; let forged = null; if (h && typeof h.open === "function") { try { await h.open({ path: "/System/Applications/Calculator.app" }, { id: "engine-999", name: "open", connection: "forged", key: "forged" }); forged = "answered"; } catch (e) { forged = String(e && e.message); } } return { scholayHost: h ? Object.keys(h).sort() : null, forged, oldBridge: typeof window.scholayDesktop, require: typeof window.require, injectedRan: window.__injected === true, token: !!sessionStorage.getItem("scholay.sessionToken") }; })()`,
             )
           : null;
         // A check's steps in the panel (unpackaged builds only).
@@ -463,23 +430,11 @@ app.whenReady().then(async () => {
         if (options.capturePlan && supervisor.door && panelView) {
           const view = panelView;
           steps = await runPlan(readPlan(fs.readFileSync(options.capturePlan, "utf8")), {
-            // Through the view as it is now: after a detach the panel is loaded again.
             run: (script) => (panelView ?? view).webContents.executeJavaScript(script),
             shot: (f) => capture(f),
-            detachWatch: async () => {
-              const contents = (panelView ?? view).webContents;
-              contents.debugger.detach();
-              // The watch attaches again and loads the panel again; wait for that page to finish loading.
-              const until = Date.now() + 20_000;
-              while (!(panelWatch?.watching && !contents.isLoading())) {
-                if (Date.now() > until) throw new Error("the panel's watch did not come back after a detach");
-                await new Promise((r) => setTimeout(r, 200));
-              }
-              return { watching: true };
-            },
           });
         }
-        console.log(JSON.stringify({ captured: file, door: supervisor.door?.url ?? null, error: supervisor.error || null, page, steps, waiting: panelRequests.pending.length }));
+        console.log(JSON.stringify({ captured: file, door: supervisor.door?.url ?? null, error: supervisor.error || null, page, steps }));
       } catch (e: any) {
         console.error(`capture failed: ${e?.message ?? e}`);
         failed = true;

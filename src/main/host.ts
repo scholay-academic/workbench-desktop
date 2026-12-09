@@ -8,7 +8,6 @@
  * Electron's `dialog` and `shell` (`electronNative` in main.ts). Brought from the earlier application's
  * `desktop/host/electron.ts` (the dialogs, open and reveal), cleaned.
  */
-import type { HostHandlers } from "@scholay-workbench/protocol";
 import type { MessageVars } from "./i18n.ts";
 
 export type OpenDialogOptions = { properties: ("openFile" | "openDirectory" | "multiSelections" | "createDirectory")[] };
@@ -36,9 +35,15 @@ export interface Native {
 /** The names this application answers, given to the engine at `initialize`. */
 export const hostNames = ["pickFiles", "pickSavePath", "confirm", "open", "reveal", "openVault"] as const;
 
+/**
+ * One handler per host function. Each takes the engine's params alone: the request it answers (protocol 1.1's
+ * second argument) changes nothing in what it does. Assignable to the protocol's `HostHandlers`.
+ */
+export type Handlers = { [K in (typeof hostNames)[number]]: (params: any) => Promise<unknown> | unknown };
+
 const isPath = (p: unknown): p is string => typeof p === "string" && p.length > 0 && !p.includes("\0");
 
-export function hostHandlers(native: Native, t: (text: string, vars?: MessageVars) => string): HostHandlers {
+export function hostHandlers(native: Native, t: (text: string, vars?: MessageVars) => string): Handlers {
   return {
     async pickFiles(p: { multiple?: boolean; folders?: boolean } = {}) {
       // With folders, a folder may be chosen as well as a file.

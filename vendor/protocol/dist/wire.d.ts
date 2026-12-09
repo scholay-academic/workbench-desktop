@@ -19,9 +19,11 @@ export type RpcResponse = {
     jsonrpc: "2.0";
     id: RpcId;
     result: unknown;
-} | {
+}
+/** `id` is null only for the engine's refusal of an answer it did not ask for (a host request it did not send). */
+ | {
     jsonrpc: "2.0";
-    id: RpcId;
+    id: RpcId | null;
     error: RpcError;
 };
 export type RpcError = {

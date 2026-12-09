@@ -5,7 +5,7 @@
  * against the earlier one would misread or fail; its minor number when
  * something is added that an earlier client can ignore.
  */
-export const PROTOCOL_VERSION = "1.0.0";
+export const PROTOCOL_VERSION = "1.1.0";
 /** "1.2.3" (a leading "v" and a pre-release or build suffix are allowed) as numbers, or null. */
 export function parseVersion(text) {
     const m = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(text.trim());

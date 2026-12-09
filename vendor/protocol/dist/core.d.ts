@@ -4,7 +4,7 @@
  * whole messages as text; `socket.ts` (Node) and `websocket.ts` (a browser or a webview) are the two there are.
  * Nothing here imports Node.
  */
-import { type EngineEvent } from "./wire.ts";
+import { type EngineEvent, type RpcId } from "./wire.ts";
 /** One message in each call of `send` and of the `onMessage` listener; the framing is the transport's. */
 export interface Transport {
     send(text: string): void;
@@ -20,8 +20,16 @@ export declare class EngineCallError extends Error {
     /** The engine's code (`invalid_input`, `not_found`, `refused`, `unavailable`, ...) or, for an error of the door, `internal`. */
     code: string, detail?: unknown | undefined);
 }
-/** The host functions this client answers, by name (`confirm`, `reveal`, ...). Each answers one request and decides nothing. */
-export type HostHandlers = Record<string, (params: any) => Promise<unknown> | unknown>;
+/** The host request a handler answers: the id the engine gave it on this connection, and the function's name. */
+export type HostRequest = {
+    id: RpcId;
+    name: string;
+};
+/**
+ * The host functions this client answers, by name (`confirm`, `reveal`, ...). Each answers one request and decides
+ * nothing. The second argument is the request answered, for a host that checks it against `host.pending`.
+ */
+export type HostHandlers = Record<string, (params: any, request: HostRequest) => Promise<unknown> | unknown>;
 export type Initialized = {
     /** What the engine said of itself (`engine.info`). */
     engine: any;
@@ -29,6 +37,11 @@ export type Initialized = {
     protocol: string;
     /** The id the engine recorded this connection under (`engine.connections`); empty when it records none. */
     connection: string;
+    /**
+     * The connection's key: with `connection`, it lets a host this client trusts ask which host requests wait on this
+     * connection (`host.pending`). Empty from an engine before protocol 1.1. Give it to no one else.
+     */
+    key: string;
 };
 export declare class EngineConnection {
     protected readonly transport: Transport;

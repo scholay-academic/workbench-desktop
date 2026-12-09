@@ -33,5 +33,7 @@
   "Scholay Workbench is already open with another data folder": "Scholay Workbench は別のデータフォルダーで既に開いています",
   "This window shows {open}. To open {asked}, quit the application first.": "このウインドウは {open} を表示しています。{asked} を開くには、先にアプリケーションを終了してください。",
   "The engine is not waiting for this answer": "エンジンはこの応答を待っていません",
-  "Only a file in the data, library or project folders is opened from the panel": "パネルから開けるのは、データ・ライブラリ・プロジェクトのフォルダーにあるファイルだけです"
+  "Only a file in the data, library or project folders is opened from the panel": "パネルから開けるのは、データ・ライブラリ・プロジェクトのフォルダーにあるファイルだけです",
+  "The engine does not know this connection": "エンジンはこの接続を知りません",
+  "Too many requests from the panel at once": "パネルからの要求が一度に多すぎます"
 }

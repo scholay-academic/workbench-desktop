@@ -31,5 +31,6 @@ export declare function connectWebSocket(url: string, options?: WebSocketOptions
     engine: any;
     protocol: string;
     connection: string;
+    key: string;
 }>;
 export {};

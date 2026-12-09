@@ -9,9 +9,10 @@
 // From source (no SCHOLAY_APP), the first language's launch also takes steps in the panel (--capture-plan) with the
 // system's dialogs replaced by a recorder (--record-host): the Projects page, the chapter open in the editor, and
 // "Import files…" in the library, where the engine's pickFiles on the panel's connection reaches the application's
-// handler through window.scholayHost and the recorder answers with a file. The recorder's log is checked and kept
-// beside the pictures (host-calls.jsonl). A packaged application ignores both options, so it gives only the first
-// picture.
+// handler through window.scholayHost, the main process finds it waiting with host.pending, and the recorder answers
+// with a file. The recorder's log is checked and kept beside the pictures (host-calls.jsonl). A packaged application
+// ignores both options, so it gives only the first picture; every launch, packaged or not, checks that the page has
+// scholayHost's six host functions and that a forged open from the page is refused.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -75,14 +76,6 @@ try {
       { waitText: "recorder-picked" },
       { sleep: 500 },
       { shot: path.join(out, "desktop-host-request.png") },
-      // The debugger detached (as the developer tools would take it) and attached again: the panel is loaded again,
-      // and a second "Import files…" still reaches the recorder.
-      { detachWatch: true },
-      { route: "#/library" },
-      { waitFor: '[aria-label="Import files…"]' },
-      { click: '[aria-label="Import files…"]' },
-      { sleep: 3000 },
-      { shot: path.join(out, "desktop-host-request-after-detach.png") },
     ]),
   );
 
@@ -102,6 +95,13 @@ try {
       process.stderr.write(r.stderr);
       throw new Error(`the application did not write ${file} (exit ${r.status})`);
     }
+    // What the page could reach: the six host functions and sessionToken, nothing else; the forged open refused.
+    const report = r.stdout.split("\n").map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((j) => j && j.captured === file);
+    const page = report?.page;
+    const expected = ["confirm", "open", "openVault", "pickFiles", "pickSavePath", "reveal", "sessionToken"];
+    if (!page || JSON.stringify(page.scholayHost) !== JSON.stringify(expected) || page.injectedRan || page.require !== "undefined")
+      throw new Error(`the panel's page is not as expected: ${JSON.stringify(page)}`);
+    if (typeof page.forged !== "string" || page.forged === "answered") throw new Error(`a forged open from the page was not refused: ${page.forged}`);
     if (readLock(data)?.pid !== pid) throw new Error("the application started a second engine instead of attaching");
     if (steps.length) {
       // The engine's pickFiles reached the application's handler through the panel, and the recorder answered it.
@@ -110,12 +110,12 @@ try {
       const entries = log.trim().split("\n").map((l) => JSON.parse(l));
       const panel = entries.filter((e) => e.panel === "pickFiles");
       const dialog = entries.filter((e) => e.native === "showOpenDialog");
-      // Once before the debugger detached and once after it attached again.
-      if (panel.length !== 2 || !panel.every((e) => e.answered) || dialog.length !== 2)
-        throw new Error(`the panel's pickFiles did not reach the recorder before and after the detach: ${log}`);
-      // The forged call the window's check made (an open the engine never sent) was refused.
+      if (panel.length !== 1 || !panel[0].answered || panel[0].request?.key !== "given" || dialog.length !== 1)
+        throw new Error(`the panel's pickFiles did not reach the recorder: ${log}`);
+      // The forged call the window's check made (an open on a connection the engine does not know) was refused.
       const forged = entries.find((e) => e.panel === "open");
-      if (!forged || forged.answered || entries.some((e) => e.native === "openPath")) throw new Error(`a forged open was not refused: ${log}`);
+      if (!forged || forged.answered || forged.refused !== "refused" || entries.some((e) => e.native === "openPath"))
+        throw new Error(`a forged open was not refused: ${log}`);
       console.log(JSON.stringify({ hostRequest: { panel, dialog, forged } }));
     }
   }

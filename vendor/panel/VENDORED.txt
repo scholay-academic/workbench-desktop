@@ -1,4 +1,4 @@
 @scholay-workbench/panel 0.1.0, from workbench-web (https://github.com/scholay-workbench/workbench-web.git),
 copied as packed by its scripts/pack.mjs, by scripts/sync-panel.mjs. Nothing in it was changed.
-Packed in a workbench-web checkout at commit 3f9181a157f522cda25f16250ba46b0075bee559 (no uncommitted changes).
-Tarball SHA-256: f94b98a384629d1166f39954d3fae3d4f3548dd1387e42092dec65b0259d4114
+Packed in a workbench-web checkout at commit bed9c5a8887c54cfa692059c48f9e964f57db6cb (no uncommitted changes).
+Tarball SHA-256: 8d6363349b37e6fcb697459db97962fd27b204b4aed26679cba9d07c3a97b6bc

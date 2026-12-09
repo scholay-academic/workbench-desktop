@@ -12,5 +12,6 @@ export declare class EngineClient extends EngineConnection {
         engine: any;
         protocol: string;
         connection: string;
+        key: string;
     }>;
 }

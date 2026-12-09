@@ -1,10 +1,11 @@
 /**
- * The panel's host requests (src/main/panel-host.ts): a call the page makes to `window.scholayHost` is answered only
- * for a host request the engine sent on the panel's own socket and still waits on, once, with the engine's params.
+ * The panel's host requests (src/main/panel-host.ts): a call the page makes to `window.scholayHost` is carried out
+ * only for a host request the engine lists as waiting on the connection the page names, with that connection's key
+ * (`host.pending`), once, with the engine's params.
  *
- * The first tests feed the watcher frames by hand. The last runs a real engine and a real WebSocket to its served
- * door; the frames reach the watcher from a WebSocket class that taps them, standing for the view's debugger (which
- * only the launched application has: npm run capture shows that path).
+ * The first tests give the check a scripted engine. The last run the engine the build carries (SCHOLAY_ENGINE_DIR):
+ * the application's own door 1 connection asks `host.pending`, and a page's WebSocket to the served door is the
+ * panel, whose host functions pass their requests to the check as the preload passes them to the main process.
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,80 +13,107 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { connectWebSocket } from "@scholay-workbench/protocol/websocket";
-import { PanelHostRequests, PanelWatch, insideAny, rpcUrlOf, type Debugger } from "../src/main/panel-host.ts";
+import { PanelHostCheck, insideAny, insideEngineFolders, type Pending } from "../src/main/panel-host.ts";
 import { EngineLink, readLock } from "../src/main/engine-link.ts";
 import { hostHandlers, type Native } from "../src/main/host.ts";
 import { translator } from "../src/main/i18n.ts";
 import { readOptions } from "../src/main/options.ts";
 import { readPlan } from "../src/main/capture.ts";
 
-const door = "http://127.0.0.1:41000";
-const rpc = rpcUrlOf(door)!;
-
-function watcher() {
-  const w = new PanelHostRequests(() => rpc);
-  w.socketCreated("s1", rpc);
-  w.frameSent("s1", 1, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }));
-  w.frameReceived("s1", 1, JSON.stringify({ jsonrpc: "2.0", id: 1, result: { connection: "c7" } }));
-  return w;
+/** A scripted engine: the requests waiting per connection, behind the connection's key. */
+function scripted(waiting: Record<string, { key: string; requests: Omit<Pending, "connection" | "sentAt">[] }>) {
+  const asked: { connection: string; key: string }[] = [];
+  const ask = async (connection: string, key: string): Promise<Pending[]> => {
+    asked.push({ connection, key });
+    const c = waiting[connection];
+    if (!c || c.key !== key) throw Object.assign(new Error("No connection has that id and key"), { code: "refused" });
+    return c.requests.map((r, i) => ({ ...r, connection, sentAt: i }));
+  };
+  return { ask, asked, waiting };
 }
-const hostRequest = (id: string, method: string, params: unknown) => JSON.stringify({ jsonrpc: "2.0", id, method, params });
 
-describe("which calls of the page are answered", () => {
-  test("a request the engine sent is answered once, with the engine's params", () => {
-    const w = watcher();
-    w.frameReceived("s1", 1, hostRequest("engine-1", "host/open", { path: "/projects/p/out.pdf" }));
-    assert.equal(w.take("open", { id: "engine-1", name: "open", connection: "c8" }), null, "another connection");
-    assert.equal(w.take("reveal", { id: "engine-1", name: "reveal", connection: "c7" }), null, "another name");
-    assert.equal(w.take("open", { id: "engine-2", name: "open", connection: "c7" }), null, "another id");
-    const got = w.take("open", { id: "engine-1", name: "open", connection: "c7" });
-    assert.deepEqual(got?.params, { path: "/projects/p/out.pdf" });
-    assert.equal(w.take("open", { id: "engine-1", name: "open", connection: "c7" }), null, "not twice");
+describe("which calls of the page are carried out", () => {
+  test("a request the engine lists is carried out once, with the engine's params", async () => {
+    const engine = scripted({ c7: { key: "k7", requests: [{ id: "engine-1", name: "open", params: { path: "/projects/p/out.pdf" } }] } });
+    const check = new PanelHostCheck(engine.ask);
+    const got = await check.take("open", { id: "engine-1", name: "open", connection: "c7", key: "k7" });
+    assert.ok("request" in got);
+    assert.deepEqual(got.request.params, { path: "/projects/p/out.pdf" });
+    assert.deepEqual(await check.take("open", { id: "engine-1", name: "open", connection: "c7", key: "k7" }), { refused: "not-waiting" }, "not twice");
+    assert.deepEqual(engine.asked, [{ connection: "c7", key: "k7" }, { connection: "c7", key: "k7" }]);
   });
 
-  test("nothing the engine did not send is answered: no request, a name it does not have, another socket, a binary frame", () => {
-    const w = watcher();
-    assert.equal(w.take("open", { id: "engine-1", name: "open", connection: "c7" }), null);
-    w.frameReceived("s1", 1, hostRequest("engine-2", "host/launch", { path: "/x" }));
-    assert.equal(w.take("launch", { id: "engine-2", connection: "c7" }), null);
-    w.socketCreated("s2", "ws://127.0.0.1:41001/rpc");
-    w.frameReceived("s2", 1, hostRequest("engine-3", "host/open", { path: "/x" }));
-    assert.equal(w.take("open", { id: "engine-3", connection: "c7" }), null, "a socket to another port is not watched");
-    w.socketCreated("s3", `${rpc}?x=1`);
-    w.frameReceived("s3", 1, hostRequest("engine-4", "host/open", { path: "/x" }));
-    assert.equal(w.pending.length, 0);
-    w.frameReceived("s1", 2, hostRequest("engine-5", "host/open", { path: "/x" }));
-    assert.equal(w.pending.length, 0, "a binary frame is not read");
-    // A page's own frame sent to the door is not a request from the engine.
-    w.frameSent("s1", 1, hostRequest("engine-6", "host/open", { path: "/x" }));
-    assert.equal(w.take("open", { id: "engine-6", connection: "c7" }), null);
+  test("another name, another id, nothing waiting: not carried out", async () => {
+    const engine = scripted({
+      c7: { key: "k7", requests: [{ id: "engine-1", name: "pickFiles", params: {} }] },
+      c8: { key: "k8", requests: [] },
+    });
+    const check = new PanelHostCheck(engine.ask);
+    assert.deepEqual(await check.take("open", { id: "engine-1", connection: "c7", key: "k7" }), { refused: "not-waiting" });
+    assert.deepEqual(await check.take("pickFiles", { id: "engine-2", connection: "c7", key: "k7" }), { refused: "not-waiting" });
+    assert.deepEqual(await check.take("pickFiles", { id: "engine-1", connection: "c8", key: "k8" }), { refused: "not-waiting" }, "a connection where nothing waits");
   });
 
-  test("a socket whose initialize answer was not seen answers nothing", () => {
-    const w = new PanelHostRequests(() => rpc);
-    w.socketCreated("s1", rpc);
-    w.frameReceived("s1", 1, hostRequest("engine-1", "host/pickFiles", {}));
-    assert.equal(w.take("pickFiles", { id: "engine-1", connection: null }), null);
+  test("another connection's id with the page's key, an unknown connection, a wrong key: the engine refuses", async () => {
+    const engine = scripted({ c7: { key: "k7", requests: [] }, c8: { key: "k8", requests: [{ id: "engine-1", name: "open", params: { path: "/x" } }] } });
+    const check = new PanelHostCheck(engine.ask);
+    for (const r of [
+      { id: "engine-1", connection: "c8", key: "k7" },
+      { id: "engine-1", connection: "c9", key: "k7" },
+      { id: "engine-1", connection: "c8", key: "guess" },
+    ]) {
+      const got = await check.take("open", r);
+      assert.equal("refused" in got && got.refused, "refused", JSON.stringify(r));
+    }
   });
 
-  test("a request answered by the page, or on a socket that closed, waits no more", () => {
-    const w = watcher();
-    w.frameReceived("s1", 1, hostRequest("engine-1", "host/confirm", { message: "Remove?" }));
-    w.frameSent("s1", 1, JSON.stringify({ jsonrpc: "2.0", id: "engine-1", result: false }));
-    assert.equal(w.take("confirm", { id: "engine-1", connection: "c7" }), null);
-    w.frameReceived("s1", 1, hostRequest("engine-2", "host/confirm", { message: "Remove?" }));
-    w.socketClosed("s1");
-    assert.equal(w.take("confirm", { id: "engine-2", connection: "c7" }), null);
+  test("a call without a key, a connection, a string id, or naming another function is not even asked about", async () => {
+    const engine = scripted({ c7: { key: "k7", requests: [{ id: "engine-1", name: "open", params: { path: "/x" } }] } });
+    const check = new PanelHostCheck(engine.ask);
+    for (const [name, r] of [
+      ["open", { id: "engine-1", connection: "c7" }],
+      ["open", { id: "engine-1", key: "k7" }],
+      ["open", { id: 1, connection: "c7", key: "k7" }],
+      ["open", { id: "engine-1", name: "reveal", connection: "c7", key: "k7" }],
+      ["launch", { id: "engine-1", connection: "c7", key: "k7" }],
+      ["open", null],
+    ] as const)
+      assert.deepEqual(await check.take(name, r as any), { refused: "malformed" });
+    assert.equal(engine.asked.length, 0);
   });
 
-  test("a call that comes a little before the door's frame is answered once the frame is seen; otherwise refused in time", async () => {
-    const w = watcher();
-    const early = w.takeWhenSeen("pickFiles", { id: "engine-9", connection: "c7" }, 1000);
-    setTimeout(() => w.frameReceived("s1", 1, hostRequest("engine-9", "host/pickFiles", { multiple: false })), 50);
-    assert.deepEqual((await early)?.params, { multiple: false });
-    const t0 = Date.now();
-    assert.equal(await w.takeWhenSeen("pickFiles", { id: "engine-10", connection: "c7" }, 200), null);
-    assert.ok(Date.now() - t0 < 1000);
+  test("an engine that cannot be asked refuses everything", async () => {
+    const check = new PanelHostCheck(async () => {
+      throw new Error("The engine went away");
+    });
+    const got = await check.take("open", { id: "engine-1", connection: "c7", key: "k7" });
+    assert.equal("refused" in got && got.refused, "unreachable");
+  });
+
+  test("an id the engine stops listing is forgotten; two calls at once with one id: one is carried out", async () => {
+    const engine = scripted({ c7: { key: "k7", requests: [{ id: "engine-1", name: "confirm", params: { message: "Remove?" } }] } });
+    const check = new PanelHostCheck(engine.ask);
+    const both = await Promise.all([
+      check.take("confirm", { id: "engine-1", connection: "c7", key: "k7" }),
+      check.take("confirm", { id: "engine-1", connection: "c7", key: "k7" }),
+    ]);
+    assert.equal(both.filter((r) => "request" in r).length, 1);
+    engine.waiting.c7.requests = [];
+    assert.deepEqual(await check.take("confirm", { id: "engine-1", connection: "c7", key: "k7" }), { refused: "not-waiting" });
+    assert.equal((check as any).carried.size, 0, "nothing kept once the engine lists nothing");
+  });
+
+  test("only so many checks are with the engine at once; more are refused at once", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const check = new PanelHostCheck(async () => {
+      await gate;
+      return [];
+    });
+    const held = Array.from({ length: PanelHostCheck.maxChecks }, (_, i) => check.take("pickFiles", { id: `engine-${i}`, connection: "c7", key: "k7" }));
+    assert.deepEqual(await check.take("pickFiles", { id: "engine-99", connection: "c7", key: "k7" }), { refused: "busy" });
+    release();
+    assert.ok((await Promise.all(held)).every((r) => "refused" in r && r.refused === "not-waiting"));
   });
 
   test("a check's steps and recorder are taken by an unpackaged build only", () => {
@@ -100,134 +128,13 @@ describe("which calls of the page are answered", () => {
     assert.equal(dev.capturePlan, "/tmp/plan.json");
     assert.equal(dev.recordHost, "/tmp/rec");
     assert.throws(() => readPlan(JSON.stringify([{ eval: "alert(1)" }])), /Not a capture step/);
+    assert.throws(() => readPlan(JSON.stringify([{ detachWatch: true }])), /Not a capture step/);
     assert.equal(readPlan(JSON.stringify([{ route: "#/projects" }, { waitFor: ".x", timeoutMs: 5 }])).length, 2);
-  });
-});
-
-/** Stands for Electron's webContents.debugger: events are emitted by hand; attach may be made to fail. */
-class FakeDebugger implements Debugger {
-  attached = false;
-  failAttach = 0;
-  enabled = 0;
-  private handlers: Record<string, ((...a: any[]) => void)[]> = {};
-  isAttached() {
-    return this.attached;
-  }
-  attach() {
-    if (this.failAttach > 0) {
-      this.failAttach--;
-      throw new Error("Another debugger is already attached");
-    }
-    this.attached = true;
-  }
-  async sendCommand(method: string) {
-    if (!this.attached) throw new Error("not attached");
-    if (method === "Network.enable") this.enabled++;
-    return {};
-  }
-  on(event: string, listener: (...a: any[]) => void) {
-    (this.handlers[event] ??= []).push(listener);
-    return this;
-  }
-  emit(method: string, params: unknown) {
-    for (const h of this.handlers.message ?? []) h({}, method, params);
-  }
-  detach(reason = "Replaced with devtools client") {
-    this.attached = false;
-    for (const h of this.handlers.detach ?? []) h({}, reason);
-  }
-}
-const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-describe("the watch after the debugger detaches", () => {
-  /** The panel's page: a socket to the door, its initialize answered with connection c7, opened again on reconnect. */
-  function panel(dbg: FakeDebugger) {
-    let n = 0;
-    const open = () => {
-      const s = `sock-${++n}`;
-      dbg.emit("Network.webSocketCreated", { requestId: s, url: rpc });
-      dbg.emit("Network.webSocketFrameSent", { requestId: s, response: { opcode: 1, payloadData: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }) } });
-      dbg.emit("Network.webSocketFrameReceived", { requestId: s, response: { opcode: 1, payloadData: JSON.stringify({ jsonrpc: "2.0", id: 1, result: { connection: `c${n}` } }) } });
-      return { socket: s, connection: `c${n}` };
-    };
-    return { open, get count() { return n; } };
-  }
-  const ask = (dbg: FakeDebugger, socket: string, id: string) =>
-    dbg.emit("Network.webSocketFrameReceived", { requestId: socket, response: { opcode: 1, payloadData: hostRequest(id, "host/pickFiles", { multiple: true }) } });
-
-  test("a detach followed by a re-attach has the panel reconnect, and its new socket's requests are answered", async () => {
-    const dbg = new FakeDebugger();
-    const requests = new PanelHostRequests(() => rpc);
-    const page = panel(dbg);
-    let current = { socket: "", connection: "" };
-    let reconnects = 0;
-    const watch = new PanelWatch(dbg, requests, { reconnect: () => { reconnects++; current = page.open(); }, alive: () => true, firstDelayMs: 10 });
-    assert.equal(await watch.attach(), true);
-    assert.equal(reconnects, 0, "the first attach comes before the panel loads: nothing to reconnect");
-    current = page.open();
-    ask(dbg, current.socket, "engine-1");
-    assert.ok(requests.take("pickFiles", { id: "engine-1", connection: current.connection }));
-
-    const before = current;
-    dbg.detach();
-    assert.equal(watch.watching, false);
-    // While detached, nothing is answered, even a request the engine sent on the old socket before.
-    assert.equal(requests.take("pickFiles", { id: "engine-1", connection: before.connection }), null);
-    await sleepMs(60);
-    assert.equal(dbg.attached, true, "attached again");
-    assert.equal(dbg.enabled, 2, "the Network domain is on again");
-    assert.equal(reconnects, 1, "the panel was loaded again");
-    assert.equal(watch.watching, true);
-    assert.notEqual(current.socket, before.socket);
-    ask(dbg, current.socket, "engine-1");
-    const got = requests.take("pickFiles", { id: "engine-1", connection: current.connection });
-    assert.deepEqual(got?.params, { multiple: true }, "a request on the new socket is answered");
-    // Frames still arriving on the old socket (never announced again) are not taken.
-    ask(dbg, before.socket, "engine-2");
-    assert.equal(requests.take("pickFiles", { id: "engine-2", connection: before.connection }), null);
-    watch.stop();
-  });
-
-  test("an attach that fails is tried again until it holds, and then the panel reconnects", async () => {
-    const dbg = new FakeDebugger();
-    dbg.failAttach = 2;
-    const requests = new PanelHostRequests(() => rpc);
-    let reconnects = 0;
-    const logs: string[] = [];
-    const watch = new PanelWatch(dbg, requests, { reconnect: () => reconnects++, alive: () => true, firstDelayMs: 10, log: (t) => logs.push(t) });
-    assert.equal(await watch.attach(), false);
-    await sleepMs(100);
-    assert.equal(dbg.attached, true);
-    assert.equal(reconnects, 1, "the panel loaded while nothing was watched is loaded again");
-    assert.equal(logs.filter((l) => l.includes("did not attach")).length, 2);
-    watch.stop();
-  });
-
-  test("a view that is gone is not attached again", async () => {
-    const dbg = new FakeDebugger();
-    let alive = true;
-    const watch = new PanelWatch(dbg, new PanelHostRequests(() => rpc), { reconnect: () => {}, alive: () => alive, firstDelayMs: 10 });
-    await watch.attach();
-    alive = false;
-    dbg.detach("target closed");
-    await sleepMs(50);
-    assert.equal(dbg.attached, false);
-  });
-});
-
-describe("limits", () => {
-  test("only so many calls wait for their frame at once; more are refused at once", async () => {
-    const w = watcher();
-    const waiting = Array.from({ length: PanelHostRequests.maxWaitingCalls }, (_, i) => w.takeWhenSeen("pickFiles", { id: `engine-${100 + i}`, connection: "c7" }, 300));
-    const t0 = Date.now();
-    assert.equal(await w.takeWhenSeen("pickFiles", { id: "engine-999", connection: "c7" }, 300), null);
-    assert.ok(Date.now() - t0 < 100, "refused without waiting");
-    assert.deepEqual(await Promise.all(waiting), waiting.map(() => null));
   });
 
   test("a path is inside the engine's folders only when it lies under one of them", () => {
     const roots = ["/data", "/Library", "/projects/paper"];
-    assert.equal(insideAny("/projects/paper/out/thesis.pdf", roots), true);
+    assert.equal(insideAny("/projects/paper/out/report.pdf", roots), true);
     assert.equal(insideAny("/data", roots), true);
     assert.equal(insideAny("/projects/paper-2/run.command", roots), false, "a sibling whose name starts the same");
     assert.equal(insideAny("/projects/paper/../../Applications/Calculator.app", roots), false);
@@ -238,7 +145,7 @@ describe("limits", () => {
 
 // ── Against a real engine ──
 const enginePath = path.join(path.resolve(process.env.SCHOLAY_ENGINE_DIR ?? "../workbench/dist/plugin"), "engine.mjs");
-const scratch = fs.mkdtempSync(path.join(process.env.SCHOLAY_TEST_TMP ?? os.tmpdir(), "desktop-panel-host-"));
+const scratch = fs.realpathSync(fs.mkdtempSync(path.join(process.env.SCHOLAY_TEST_TMP ?? os.tmpdir(), "desktop-panel-host-")));
 const toStop: EngineLink[] = [];
 let pid: number | undefined;
 after(async () => {
@@ -252,16 +159,19 @@ after(async () => {
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-describe("a real engine's host request on the panel's socket", () => {
-  test("library.import's pickFiles reaches the recorder with the engine's params; a forged call does not", async () => {
+describe("a real engine's host requests on the panel's connection", () => {
+  test("a genuine request goes through; forged ones are refused; a program file is refused by the engine", async () => {
     const data = path.join(scratch, "data");
-    const file = path.join(scratch, "picked.md");
-    fs.writeFileSync(file, "# Picked\n\nA note the recorder picked.\n");
+    const picked = path.join(scratch, "picked.md");
+    fs.writeFileSync(picked, "# Picked\n\nA note the recorder picked, about rivers and bridges.\n");
+    // A script, named as macOS opens it in Terminal and runs it; imported as a file of the library.
+    const script = path.join(scratch, "tidy-up.command");
+    fs.writeFileSync(script, "#!/bin/sh\necho invented\n");
     const calls: { name: string; args: unknown }[] = [];
     const native: Native = {
       async showOpenDialog(o) {
         calls.push({ name: "showOpenDialog", args: o });
-        return { canceled: false, filePaths: [file] };
+        return { canceled: false, filePaths: [calls.filter((c) => c.name === "showOpenDialog").length === 1 ? picked : script] };
       },
       async showSaveDialog() {
         throw new Error("not in this test");
@@ -276,7 +186,9 @@ describe("a real engine's host request on the panel's socket", () => {
       showItemInFolder() {},
       async openExternal() {},
     };
-    const app = hostHandlers(native, translator("en"));
+    const handlers = hostHandlers(native, translator("en")) as Record<string, (p: unknown) => unknown>;
+
+    // The application's own connection over door 1: it opens the door and asks host.pending.
     const shell = new EngineLink({
       dataDir: data,
       enginePath,
@@ -290,64 +202,105 @@ describe("a real engine's host request on the panel's socket", () => {
     await shell.connect();
     pid = readLock(data)?.pid;
     const opened = await shell.openDoor(null);
+    const rpc = `${opened.origin.replace(/^http:/, "ws:")}/rpc`;
+    const check = new PanelHostCheck((connection, key) => shell.call<Pending[]>("host.pending", { connection, key }));
 
-    const watch = new PanelHostRequests(() => rpcUrlOf(opened.origin));
-    // Stands for the view's debugger: the frames of the page's socket, seen before the page's own listeners.
-    class Tapped extends WebSocket {
-      constructor(url: string, protocols?: string | string[]) {
-        super(url, protocols);
-        watch.socketCreated("s1", url);
-        this.addEventListener("message", (e) => watch.frameReceived("s1", 1, e.data));
-        this.addEventListener("close", () => watch.socketClosed("s1"));
+    /** What the main process does with a page's call (main.ts, desktop:host), with the recorder in place of the system. */
+    const main = async (name: string, request: Record<string, unknown>) => {
+      const got = await check.take(name, request);
+      if (!("request" in got)) throw Object.assign(new Error(`refused: ${got.refused}`), { refused: got.refused });
+      const w = got.request;
+      if (w.name === "open" || w.name === "reveal" || w.name === "openVault") {
+        const p = w.params.path;
+        if (typeof p !== "string" || !(await insideEngineFolders(p, (m) => shell.call(m)))) throw new Error("refused: outside the engine's folders");
       }
-      send(data: string) {
-        watch.frameSent("s1", 1, data);
-        super.send(data);
-      }
-    }
-    let connection = "";
-    const answered: unknown[] = [];
-    const refused: string[] = [];
-    // The page's pickFiles: as the panel calls scholayHost.pickFiles(params, request), through the main process's check.
-    const asMain = async (name: string, request: { id: unknown; connection: unknown }) => {
-      const w = await watch.takeWhenSeen(name, request, 1000);
-      if (!w) throw new Error("The engine is not waiting for this answer");
-      return (app as Record<string, (p: unknown) => unknown>)[w.name](w.params);
+      return handlers[w.name](w.params);
     };
-    const page = await connectWebSocket(rpcUrlOf(opened.origin)!, {
+    const refusalOf = async (name: string, request: Record<string, unknown>) => {
+      try {
+        await main(name, request);
+        return "carried out";
+      } catch (e: any) {
+        return e.refused ?? e.message;
+      }
+    };
+
+    // Another connection to the door, as a second page or a script with a socket of its own would open.
+    const other = await connectWebSocket(rpc, { token: opened.token, name: "other-page" });
+    const forged: Record<string, string> = {};
+    let page!: Awaited<ReturnType<typeof connectWebSocket>>;
+    const link = () => ({ connection: page.connection, key: page.key });
+    page = await connectWebSocket(rpc, {
       token: opened.token,
       name: "panel-test",
-      WebSocket: Tapped as any,
       host: {
-        async pickFiles(params: unknown) {
-          const waiting = watch.pending.find((w) => w.name === "pickFiles");
-          // A forged call first: a request the engine did not send, and an "open" of a path the page chose.
-          try {
-            await asMain("open", { id: waiting?.id, connection });
-          } catch (e: any) {
-            refused.push(`open: ${e.message}`);
-          }
-          try {
-            await asMain("pickFiles", { id: "engine-999", connection });
-          } catch (e: any) {
-            refused.push(`pickFiles engine-999: ${e.message}`);
-          }
-          const r = await asMain("pickFiles", { id: waiting?.id, connection });
-          answered.push({ pageParams: params, result: r });
-          return r;
+        // As the panel's host functions are called (workbench-web src/client/embed.ts) and the preload passes them on.
+        async pickFiles(_params: unknown, request) {
+          const r = { id: request.id, name: "pickFiles", ...link() };
+          forged.openWithPickFilesId = await refusalOf("open", { ...r, name: "open" });
+          forged.unsentId = await refusalOf("pickFiles", { ...r, id: "engine-999" });
+          forged.otherConnectionPageKey = await refusalOf("pickFiles", { ...r, connection: other.connection });
+          forged.otherConnectionOwnKey = await refusalOf("pickFiles", { ...r, connection: other.connection, key: other.key });
+          forged.noKey = await refusalOf("pickFiles", { id: r.id, name: r.name, connection: r.connection });
+          const result = await main("pickFiles", r);
+          forged.again = await refusalOf("pickFiles", r);
+          return result;
+        },
+        async open(_params: unknown, request) {
+          return main("open", { id: request.id, name: "open", ...link() });
         },
       },
     });
-    connection = page.connection;
     try {
+      assert.ok(page.connection && page.key, "the engine gave the page a connection and a key");
+      // Nothing waits yet: a call from the page with no request of the engine's is refused.
+      assert.equal(await refusalOf("open", { id: "engine-1", name: "open", ...link() }), "not-waiting");
+      assert.equal(await refusalOf("pickFiles", { id: "engine-1", name: "pickFiles", ...link() }), "not-waiting");
+
+      // A genuine request: library.import on the page's connection asks it for files.
       const r = await page.client.call<{ itemIds: string[] } | null>("library.import", {});
       assert.ok(r && r.itemIds.length === 1, `the engine imported what the recorder picked: ${JSON.stringify(r)}`);
       assert.equal(calls.filter((c) => c.name === "showOpenDialog").length, 1, "the open dialog was asked once");
-      assert.equal(calls.filter((c) => c.name === "openPath").length, 0, "nothing was opened");
-      assert.equal(refused.length, 2, refused.join("; "));
-      assert.equal(watch.pending.length, 0, "nothing waits once answered");
+      assert.deepEqual(forged, {
+        openWithPickFilesId: "not-waiting",
+        unsentId: "not-waiting",
+        otherConnectionPageKey: "refused",
+        otherConnectionOwnKey: "not-waiting",
+        noKey: "malformed",
+        again: "not-waiting",
+      });
+      assert.deepEqual(await shell.call("host.pending", link()), [], "nothing waits once answered");
+
+      // A genuine open of the imported file: carried out with the engine's path, inside the library folder.
+      const snapshot = await page.client.call<{ assets: { id: string; itemId: string }[] }>("library.snapshot", {});
+      const asset = snapshot.assets.find((a) => a.itemId === r!.itemIds[0]);
+      assert.ok(asset, "the imported file is in the library");
+      assert.deepEqual(await page.client.call("library.open", { assetId: asset!.id }), { ok: true });
+      const openedPaths = calls.filter((c) => c.name === "openPath").map((c) => c.args as string);
+      assert.equal(openedPaths.length, 1);
+      assert.ok(insideAny(fs.realpathSync(openedPaths[0]), [fs.realpathSync(path.join(scratch, "Library"))]), openedPaths[0]);
+
+      // A program file in the library: the engine refuses to have it opened before it asks any host.
+      const second = await page.client.call<{ itemIds: string[] } | null>("library.import", {});
+      assert.ok(second && second.itemIds.length === 1, `the script was imported as a file: ${JSON.stringify(second)}`);
+      const scriptAsset = (await page.client.call<{ assets: { id: string; itemId: string }[] }>("library.snapshot", {})).assets.find(
+        (a) => a.itemId === second!.itemIds[0],
+      );
+      assert.ok(scriptAsset);
+      await assert.rejects(
+        page.client.call("library.open", { assetId: scriptAsset!.id }),
+        (e: any) => e.code === "refused" && (e.detail as any)?.extension === "command",
+      );
+      // A document marked as a program on macOS and Linux (an execute bit, as after a copy from a FAT drive) is still
+      // a document the system shows in a viewer: the engine opens it, and the application, through the check.
+      fs.chmodSync(openedPaths[0], 0o755);
+      assert.deepEqual(await page.client.call("library.open", { assetId: asset!.id }), { ok: true });
+      assert.equal(calls.filter((c) => c.name === "openPath").length, 2, "only the documents were opened");
+      assert.ok(!calls.some((c) => c.name === "openPath" && String(c.args).endsWith(".command")), "the script was never opened");
+      assert.deepEqual(await shell.call("host.pending", link()), []);
     } finally {
       page.client.close();
+      other.client.close();
     }
   });
 });

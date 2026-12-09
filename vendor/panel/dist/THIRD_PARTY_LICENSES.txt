@@ -481,9 +481,9 @@ THE SOFTWARE.
 
 ------------------------------------------------------------------------------
 
-@scholay-workbench/protocol 1.0.0 (MIT)
+@scholay-workbench/protocol 1.1.0 (MIT)
 
-This folder is @scholay-workbench/protocol 1.0.0, built from packages/protocol of
+This folder is @scholay-workbench/protocol 1.1.0, built from packages/protocol of
 https://github.com/scholay-workbench/workbench by scripts/sync-protocol.mjs.
 It is that repository's work, under its licence:
 

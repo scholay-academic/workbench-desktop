@@ -58,7 +58,7 @@ export class EngineConnection {
             client: { name: options.name ?? "client" },
             host: Object.keys(this.host),
         });
-        return { engine: init.engine, protocol: init.protocol ?? "", connection: init.connection ?? "" };
+        return { engine: init.engine, protocol: init.protocol ?? "", connection: init.connection ?? "", key: init.key ?? "" };
     }
     receive(m) {
         if ("method" in m) {
@@ -71,6 +71,9 @@ export class EngineConnection {
                 void this.answerHost(m);
             return;
         }
+        // An error with no id is the engine refusing an answer it did not ask for; it settles none of this client's calls.
+        if (m.id === null)
+            return;
         const waiting = this.pending.get(m.id);
         if (!waiting)
             return;
@@ -94,7 +97,7 @@ export class EngineConnection {
             return;
         }
         try {
-            const result = await handler(req.params);
+            const result = await handler(req.params, { id: req.id, name: fn });
             this.write({ jsonrpc: "2.0", id: req.id, result: result ?? null });
         }
         catch (e) {

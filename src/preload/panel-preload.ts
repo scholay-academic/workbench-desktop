@@ -4,10 +4,11 @@
  * never in an address.
  *
  * It puts `window.scholayHost` in the page, the host interface workbench-web's docs/embedding.md defines:
- * `sessionToken()`, and in an unpackaged build the six host functions (docs/decisions.md, 4). Each host function
- * passes on only the name and the request it says it answers (`{ id, name, connection }`), never the page's params:
- * the main process answers only a host request the engine sent on the panel's own connection and is still waiting
- * on, with the params the engine sent (src/main/panel-host.ts). Nothing of Node or of Electron reaches the page.
+ * `sessionToken()` and the six host functions (docs/decisions.md, 4). Each host function passes on only the name and
+ * the request it says it answers (`{ id, name, connection, key }`), never the page's params: the main process asks
+ * the engine (`host.pending`, with that connection and key) and carries out only a host request the engine lists as
+ * waiting there, with the params the engine gives (src/main/panel-host.ts). Nothing of Node or of Electron reaches
+ * the page.
  */
 import { contextBridge, ipcRenderer } from "electron";
 
@@ -20,11 +21,11 @@ try {
   // A page at another origin gets no token; the main process refuses it.
 }
 
-/** Only plain values of the request cross: an id, a name, a connection id. */
+/** Only plain values of the request cross: an id, a name, a connection id and its key. */
 function plainRequest(r: unknown) {
   const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
   const plain = (v: unknown) => (typeof v === "string" || typeof v === "number" ? v : null);
-  return { id: plain(o.id), name: plain(o.name), connection: plain(o.connection) };
+  return { id: plain(o.id), name: plain(o.name), connection: plain(o.connection), key: plain(o.key) };
 }
 
 /** The main process answers `{ value }` or `{ error }`; an error is thrown with its text alone (already translated). */
@@ -34,24 +35,13 @@ const ask = (name: string) => async (_params: unknown, request: unknown) => {
   throw new Error(typeof r?.error === "string" ? r.error : "Not allowed");
 };
 
-let bridge = false;
-try {
-  bridge = ipcRenderer.sendSync("desktop:host-bridge") === true;
-} catch {
-  bridge = false;
-}
-
 contextBridge.exposeInMainWorld("scholayHost", {
-  ...(bridge
-    ? {
-        pickFiles: ask("pickFiles"),
-        pickSavePath: ask("pickSavePath"),
-        confirm: ask("confirm"),
-        open: ask("open"),
-        reveal: ask("reveal"),
-        openVault: ask("openVault"),
-      }
-    : {}),
+  pickFiles: ask("pickFiles"),
+  pickSavePath: ask("pickSavePath"),
+  confirm: ask("confirm"),
+  open: ask("open"),
+  reveal: ask("reveal"),
+  openVault: ask("openVault"),
   /** The door's token as the main process holds it now: after the engine came back, its door's fresh one. */
   sessionToken: () => ipcRenderer.invoke("desktop:panel-token-now"),
 });

@@ -5,7 +5,7 @@
  * against the earlier one would misread or fail; its minor number when
  * something is added that an earlier client can ignore.
  */
-export declare const PROTOCOL_VERSION = "1.0.0";
+export declare const PROTOCOL_VERSION = "1.1.0";
 type Version = [number, number, number];
 /** "1.2.3" (a leading "v" and a pre-release or build suffix are allowed) as numbers, or null. */
 export declare function parseVersion(text: string): Version | null;

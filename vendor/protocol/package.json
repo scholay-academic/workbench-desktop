@@ -1,6 +1,6 @@
 {
   "name": "@scholay-workbench/protocol",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "The protocol of Scholay Workbench's engine: the wire format and a client over a loopback socket or a WebSocket",
   "license": "MIT",
   "repository": {
