@@ -5,9 +5,17 @@
  * translated here.
  *
  * The system's side is behind `Native` so the routing runs under Node in the tests; in the application it is
- * Electron's `dialog` and `shell` (`electronNative` in main.ts). Brought from the earlier application's
+ * Electron's `dialog` and `shell` (`systemNative` in main.ts). Brought from the earlier application's
  * `desktop/host/electron.ts` (the dialogs, open and reveal), cleaned.
+ *
+ * `open`, `reveal` and `openVault` hand a path to the system. Each first checks it again with the protocol's
+ * `checkBeforeOpening` (protocol README, "A host checks again, immediately before it opens or reveals"), as its last
+ * step, with nothing awaited between the check and the system's call, and hands over only the path the check
+ * answers. A program, a Finder alias, a file bound to one application or a missing path is refused with the engine's
+ * own message, translated; the application holds no list of program files of its own (the rule is the protocol's
+ * `open-check`).
  */
+import { checkBeforeOpening, type OpenCheck } from "@scholay-workbench/protocol/open-check/node";
 import type { MessageVars } from "./i18n.ts";
 
 export type OpenDialogOptions = { properties: ("openFile" | "openDirectory" | "multiSelections" | "createDirectory")[] };
@@ -43,7 +51,55 @@ export type Handlers = { [K in (typeof hostNames)[number]]: (params: any) => Pro
 
 const isPath = (p: unknown): p is string => typeof p === "string" && p.length > 0 && !p.includes("\0");
 
-export function hostHandlers(native: Native, t: (text: string, vars?: MessageVars) => string): Handlers {
+/** Checks a path immediately before it is opened or shown: the protocol's `checkBeforeOpening`, or a test's. */
+export type OpenChecker = (path: string) => Promise<OpenCheck>;
+/** What a refused check answers. */
+export type Refused = Exclude<OpenCheck, { ok: true }>;
+
+export type HostOptions = {
+  /** The check made immediately before a path goes to the system. */
+  check?: OpenChecker;
+  /** Told of every path the check refused (a check's recorder), before the request is answered with an error. */
+  refused?: (entry: { function: "open" | "reveal" | "openVault"; path: string; check: Refused }) => void;
+};
+
+/**
+ * The text a refusal is answered with: the engine's own messages for the same refusals (its open guard), so the
+ * main catalogues translate them.
+ */
+export function refusalMessage(check: Refused, t: (text: string, vars?: MessageVars) => string): string {
+  if (check.missing) return t("There is nothing to open at {path}", { path: check.path });
+  const { reason } = check;
+  if (reason.kind === "type")
+    return t(
+      "Scholay does not open or show {name}: a file of type .{extension} runs a program when it is opened. If you mean to run it, open it yourself in the file manager.",
+      { name: reason.name, extension: reason.extension },
+    );
+  if (reason.kind === "alias")
+    return t(
+      "Scholay does not open or show {name}: it is a Finder alias, and opening it would open whatever it points at, which may be a program. If you mean to open it, open it yourself in the Finder.",
+      { name: reason.name },
+    );
+  if (reason.kind === "bound")
+    return t(
+      "Scholay does not open or show {name}: it is set to open in an application chosen for this one file, which may run it. If you mean to open it, open it yourself in the Finder.",
+      { name: reason.name },
+    );
+  return t(
+    "Scholay does not open or show {name}: it is marked as a program that can run, and opening it would run it. If you mean to run it, open it yourself in the file manager.",
+    { name: reason.name },
+  );
+}
+
+export function hostHandlers(native: Native, t: (text: string, vars?: MessageVars) => string, o: HostOptions = {}): Handlers {
+  const check = o.check ?? ((p: string) => checkBeforeOpening(p));
+  /** The path to hand to the system, checked now; an error with the engine's message when it is refused. */
+  const checked = async (fn: "open" | "reveal" | "openVault", p: string): Promise<string> => {
+    const c = await check(p);
+    if (c.ok) return c.path;
+    o.refused?.({ function: fn, path: p, check: c });
+    throw new Error(refusalMessage(c, t));
+  };
   return {
     async pickFiles(p: { multiple?: boolean; folders?: boolean } = {}) {
       // With folders, a folder may be chosen as well as a file.
@@ -73,19 +129,21 @@ export function hostHandlers(native: Native, t: (text: string, vars?: MessageVar
     },
     async open(p: { path: string }) {
       if (!isPath(p?.path)) throw new Error("No path to open");
-      const error = await native.openPath(p.path);
+      // The check is the last step: its path goes to the system with nothing awaited in between.
+      const error = await native.openPath(await checked("open", p.path));
       if (error) throw new Error(error);
       return true;
     },
-    reveal(p: { path: string }) {
+    async reveal(p: { path: string }) {
       if (!isPath(p?.path)) throw new Error("No path to show");
-      native.showItemInFolder(p.path);
+      native.showItemInFolder(await checked("reveal", p.path));
       return true;
     },
     /** Open a folder as a vault in Obsidian, as Obsidian's own address does. */
     async openVault(p: { path: string }) {
       if (!isPath(p?.path)) throw new Error("No folder to open");
-      await native.openExternal(`obsidian://open?path=${encodeURIComponent(p.path)}`);
+      // Obsidian is handed the folder's path: it is checked as a path the system opens is.
+      await native.openExternal(`obsidian://open?path=${encodeURIComponent(await checked("openVault", p.path))}`);
       return true;
     },
   };

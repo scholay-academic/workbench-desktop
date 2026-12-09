@@ -65,7 +65,13 @@ const systemNative = (): Native => ({
 });
 // A check may replace the system's dialogs with a recorder (unpackaged builds only; options.ts).
 const recorder = options.recordHost ? recordingNative(options.recordHost) : null;
-const host = hostHandlers(recorder ?? systemNative(), t);
+// open, reveal and openVault check the path again immediately before the system is handed it (host.ts), whichever
+// connection the request came on; a recorder notes what was refused.
+const host = hostHandlers(recorder ?? systemNative(), t, {
+  refused: recorder
+    ? (e) => recorder.note({ refusedBeforeOpening: e.function, path: e.path, missing: e.check.missing, reason: "reason" in e.check ? e.check.reason : null })
+    : undefined,
+});
 
 /** The engine runs on the application's own Node (Electron's, run as Node), unless a Node is named. */
 const runtime = (): Runtime =>

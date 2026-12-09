@@ -27,6 +27,14 @@
       "types": "./dist/wire.d.ts",
       "default": "./dist/wire.js"
     },
+    "./open-check": {
+      "types": "./dist/open-check.d.ts",
+      "default": "./dist/open-check.js"
+    },
+    "./open-check/node": {
+      "types": "./dist/open-check-node.d.ts",
+      "node": "./dist/open-check-node.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

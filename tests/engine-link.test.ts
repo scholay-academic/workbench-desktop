@@ -227,21 +227,34 @@ describe("host requests", () => {
     assert.ok(!/^Install this/.test(box.message), `the message is translated: ${box.message}`);
   });
 
-  test("every host function the protocol names is answered", () => {
+  test("every host function the protocol names is answered", async () => {
     const { native, calls } = recorder({ openPath: "" });
     const h = hostHandlers(native, translator("en"));
     assert.deepEqual(Object.keys(h).sort(), [...hostNames].sort());
-    h.reveal({ path: "/tmp/x" });
-    void h.openVault({ path: "/tmp/a vault" });
-    assert.deepEqual(calls.at(-2), { name: "showItemInFolder", args: "/tmp/x" });
-    assert.deepEqual(calls.at(-1), { name: "openExternal", args: "obsidian://open?path=%2Ftmp%2Fa%20vault" });
-    assert.throws(() => h.reveal({ path: "" }));
+    // reveal and openVault hand the system the path the check before opening answers: every link followed.
+    const dir = fs.realpathSync(folder("host-functions"));
+    const file = path.join(dir, "x.md");
+    fs.writeFileSync(file, "# x\n");
+    const vault = path.join(dir, "a vault");
+    fs.mkdirSync(vault);
+    await h.reveal({ path: file });
+    await h.openVault({ path: vault });
+    assert.deepEqual(calls.at(-2), { name: "showItemInFolder", args: file });
+    assert.deepEqual(calls.at(-1), { name: "openExternal", args: `obsidian://open?path=${encodeURIComponent(vault)}` });
+    await assert.rejects(async () => h.reveal({ path: "" }));
+    // Nothing there: refused before the system is asked.
+    const before = calls.length;
+    await assert.rejects(async () => h.reveal({ path: path.join(dir, "gone.md") }), /There is nothing to open at/);
+    await assert.rejects(async () => h.openVault({ path: path.join(dir, "no vault") }), /There is nothing to open at/);
+    assert.equal(calls.length, before);
   });
 
   test("open says when the system could not open the file", async () => {
     const { native } = recorder({ openPath: "No application knows this file" });
     const h = hostHandlers(native, translator("en"));
-    await assert.rejects(async () => h.open({ path: "/tmp/x.unknown" }), /No application/);
+    const file = path.join(folder("host-open"), "x.unknown");
+    fs.writeFileSync(file, "invented");
+    await assert.rejects(async () => h.open({ path: file }), /No application/);
   });
 });
 

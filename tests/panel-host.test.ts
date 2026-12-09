@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { connectWebSocket } from "@scholay-workbench/protocol/websocket";
+import { checkBeforeOpening } from "@scholay-workbench/protocol/open-check/node";
 import { PanelHostCheck, insideAny, insideEngineFolders, type Pending } from "../src/main/panel-host.ts";
 import { EngineLink, readLock } from "../src/main/engine-link.ts";
 import { hostHandlers, type Native } from "../src/main/host.ts";
@@ -186,7 +187,14 @@ describe("a real engine's host requests on the panel's connection", () => {
       showItemInFolder() {},
       async openExternal() {},
     };
-    const handlers = hostHandlers(native, translator("en")) as Record<string, (p: unknown) => unknown>;
+    // What happens to a file between the engine's check and the application's, set per step.
+    let meanwhile: ((p: string) => void) | null = null;
+    const handlers = hostHandlers(native, translator("en"), {
+      check: async (p) => {
+        meanwhile?.(p);
+        return checkBeforeOpening(p);
+      },
+    }) as Record<string, (p: unknown) => unknown>;
 
     // The application's own connection over door 1: it opens the door and asks host.pending.
     const shell = new EngineLink({
@@ -298,6 +306,20 @@ describe("a real engine's host requests on the panel's connection", () => {
       assert.equal(calls.filter((c) => c.name === "openPath").length, 2, "only the documents were opened");
       assert.ok(!calls.some((c) => c.name === "openPath" && String(c.args).endsWith(".command")), "the script was never opened");
       assert.deepEqual(await shell.call("host.pending", link()), []);
+
+      // The document swapped for a link to the script after the engine checked it and sent its open to the panel:
+      // the request the engine lists is genuine, but the application's own check, the last step, refuses it.
+      const kept = fs.readFileSync(openedPaths[0]);
+      meanwhile = (p) => {
+        fs.rmSync(p);
+        fs.symlinkSync(script, p);
+      };
+      await assert.rejects(page.client.call("library.open", { assetId: asset!.id }), /Scholay does not open or show .*\.command/);
+      meanwhile = null;
+      assert.equal(calls.filter((c) => c.name === "openPath").length, 2, "the swapped document was not opened");
+      assert.deepEqual(await shell.call("host.pending", link()), []);
+      fs.rmSync(openedPaths[0]);
+      fs.writeFileSync(openedPaths[0], kept);
     } finally {
       page.client.close();
       other.client.close();
