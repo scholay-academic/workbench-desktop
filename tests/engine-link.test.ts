@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 import { EngineLink, readLock, readServe, type Runtime } from "../src/main/engine-link.ts";
 import { hostHandlers, hostNames, type Native } from "../src/main/host.ts";
 import { filesBridge } from "../src/main/files.ts";
+import { EngineSupervisor } from "../src/main/supervisor.ts";
 import { translator } from "../src/main/i18n.ts";
 
 const enginePath = path.join(process.env.SCHOLAY_ENGINE_DIR ?? "/private/tmp/claude-501/s/255479322200/scratchpad/wave2/engine", "engine.mjs");
@@ -261,5 +262,93 @@ describe("the files view's questions", () => {
     const text = await files.read({ projectId: project.id, path: yaml!.path });
     assert.equal(text.lines, fs.readFileSync(path.join(root, yaml!.path), "utf8"));
     await assert.rejects(() => files.list({ projectId: "" }), /not valid/);
+  });
+});
+
+describe("keeping the link", () => {
+  const until = async (what: string, ok: () => boolean | Promise<boolean>, ms = 20_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await ok()) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`timed out waiting: ${what}`);
+  };
+  // Open connections by name; `since` leaves out records a killed engine could not close.
+  const openNamed = async (watcher: EngineLink, name: string, since = 0) =>
+    (await watcher.call<{ name: string; openedAt: number; closedAt?: number }[]>("engine.connections")).filter(
+      (c) => c.name === name && !c.closedAt && c.openedAt >= since,
+    ).length;
+
+  test("when the engine is killed, the link is dropped with its door, and a new engine and door take their place", async () => {
+    const data = folder("data-recover");
+    const panel = folder("panel-recover");
+    fs.writeFileSync(path.join(panel, "index.html"), "<!doctype html><p>the panel</p>");
+    let changes = 0;
+    const sup = new EngineSupervisor({
+      make: () => link(data, recorder({}).native),
+      panelDir: panel,
+      onChange: () => changes++,
+      restartMs: 200,
+      retryMs: 500,
+    });
+    try {
+      assert.equal(await sup.start(), true);
+      const first = readLock(data)!;
+      started.add(first.pid);
+      const firstDoor = sup.door!;
+      assert.equal(firstDoor.openedHere, true);
+      const before = changes;
+
+      const killedAt = Date.now();
+      process.kill(first.pid, "SIGKILL");
+      await until("the link to notice", () => sup.door === null);
+      assert.equal(sup.link, null, "no stale link or door is kept");
+      assert.equal(sup.error, "The engine stopped");
+      assert.ok(changes > before, "the window was told");
+
+      await until("a new engine and door", () => !!sup.door && readLock(data)?.pid !== first.pid);
+      const second = readLock(data)!;
+      started.add(second.pid);
+      const door = sup.door!;
+      assert.notEqual(door.token, firstDoor.token, "the new door has a new token");
+      assert.equal(door.token, readServe(data)?.token);
+      const r = await fetch(door.url, { headers: { Authorization: `Bearer ${door.token}` } });
+      assert.equal(r.status, 200);
+      assert.equal(sup.error, "");
+      // One connection of the application's, not one per attempt.
+      assert.equal(await openNamed(sup.link!, "desktop-test", killedAt), 1);
+    } finally {
+      await sup.stop();
+    }
+    assert.equal(readServe(data), null, "the door opened here is closed at stop");
+  });
+
+  test("a link that connected but could not open the door is closed, not left open on every retry", async () => {
+    const data = folder("data-no-door");
+    // A panel folder inside the data folder: the engine refuses to serve it.
+    const inside = path.join(data, "panel");
+    fs.mkdirSync(inside, { recursive: true });
+    fs.writeFileSync(path.join(inside, "index.html"), "<p>x</p>");
+    const watcher = await connect(link(data, recorder({}).native));
+    const sup = new EngineSupervisor({ make: () => link(data, recorder({}).native), panelDir: inside, onChange() {}, retryMs: 150 });
+    try {
+      assert.equal(await sup.start(), false);
+      assert.ok(sup.error, "the failure is said");
+      assert.equal(sup.door, null);
+      // Let it retry several times.
+      await new Promise((r) => setTimeout(r, 1200));
+      const watcherOwn = 1;
+      assert.equal(await openNamed(watcher, "desktop-test"), watcherOwn, "only the watcher's own connection is open");
+    } finally {
+      await sup.stop();
+    }
+  });
+
+  test("the link never connects or starts an engine by itself when called", async () => {
+    const data = folder("data-no-autostart");
+    const l = link(data, recorder({}).native);
+    await assert.rejects(() => l.call("projects.list"), /could not be reached/);
+    assert.equal(readLock(data), null, "no engine was started");
   });
 });

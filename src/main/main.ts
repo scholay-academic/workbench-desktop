@@ -8,12 +8,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { BaseWindow, Menu, WebContentsView, app, dialog, ipcMain, nativeImage, nativeTheme, session, shell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { EngineLink, type Runtime } from "./engine-link.ts";
+import { EngineSupervisor } from "./supervisor.ts";
 import { filesBridge, filesRequests } from "./files.ts";
-import { hostHandlers, hostNames, type Native } from "./host.ts";
+import { hostHandlers, type Native } from "./host.ts";
 import { resolveLocale, translator } from "./i18n.ts";
 import { menuTemplate } from "./menu.ts";
 import { readOptions, placeOfProcess, type Options } from "./options.ts";
-import { doorRoot, mayNavigate, takesToken } from "./served.ts";
+import { doorRoot, externalLink, mayNavigate, panelCsp, takesToken } from "./served.ts";
 
 const resourcesRoot = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "build");
 const bundled = {
@@ -23,7 +24,8 @@ const bundled = {
 
 let options: Options;
 try {
-  options = readOptions(process.argv, placeOfProcess(), bundled);
+  options = readOptions(process.argv, placeOfProcess(), bundled, !app.isPackaged);
+  if (options.ignored.length) console.error(`ignored in a packaged application: ${options.ignored.join(", ")}`);
 } catch (e: any) {
   console.error(e?.message ?? String(e));
   process.exit(2);
@@ -38,15 +40,14 @@ const locale = resolveLocale(options.locale ? [options.locale] : app.getPreferre
 if (options.locale) app.commandLine.appendSwitch("lang", options.locale);
 const t = translator(locale);
 
-if (!app.requestSingleInstanceLock()) app.quit();
+// One application per profile. A second launch hands over its data folder, so the first can say when it differs.
+if (!app.requestSingleInstanceLock({ dataDir: options.dataDir })) app.quit();
 
 let win: BaseWindow | null = null;
 let filesView: WebContentsView | null = null;
 let panelView: WebContentsView | null = null;
 let filesShown = true;
-let link: EngineLink | null = null;
 let quitting = false;
-let startError = "";
 const filesWidth = 260;
 
 const native = (): Native => ({
@@ -63,7 +64,32 @@ const host = hostHandlers(native(), t);
 const runtime = (): Runtime =>
   options.nodePath ? { command: options.nodePath } : { command: process.execPath, env: { ELECTRON_RUN_AS_NODE: "1" } };
 
-const doorOrigin = () => link?.door?.origin ?? null;
+const supervisor = new EngineSupervisor({
+  make: () =>
+    new EngineLink({
+      dataDir: options.dataDir,
+      enginePath: options.enginePath,
+      runtime: runtime(),
+      host,
+      name: "desktop",
+      logFile: path.join(options.profileDir, "logs", "engine.log"),
+    }),
+  panelDir: options.panelDir,
+  retry: !options.capture,
+  onChange: () => {
+    // A new door (after the engine came back) has a new token, perhaps a new port: load the panel again.
+    const door = supervisor.door;
+    if (door && `${door.origin} ${door.token}` !== shownDoor) loadPanel();
+    tellFiles({ type: "state" });
+  },
+  onEvent: (e) => {
+    if (e.type === "projects/changed" || e.type === "project/changed") tellFiles({ type: e.type });
+  },
+});
+/** The door (origin and token) the panel was last loaded from. */
+let shownDoor: string | null = null;
+
+const doorOrigin = () => supervisor.door?.origin ?? null;
 
 function layout() {
   if (!win || !filesView || !panelView) return;
@@ -75,8 +101,13 @@ function layout() {
 }
 
 /** A view that loads nothing but its own page, opens no window, attaches no webview and is granted nothing. */
-function lockDown(contents: WebContents, allowed: (url: string) => boolean) {
-  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+function lockDown(contents: WebContents, allowed: (url: string) => boolean, external?: (url: string) => string | null) {
+  contents.setWindowOpenHandler(({ url }) => {
+    // A link to a site off this machine opens in the system's browser; the view itself stays where it is.
+    const outside = external?.(url);
+    if (outside) void shell.openExternal(outside);
+    return { action: "deny" };
+  });
   const guard = (event: { preventDefault(): void }, url: string) => {
     if (!allowed(url)) event.preventDefault();
   };
@@ -116,7 +147,11 @@ function createWindow() {
     webPreferences: { ...secure, partition: "scholay-panel", preload: path.join(app.getAppPath(), "dist", "panel-preload.cjs") },
   });
   lockDown(filesView.webContents, (url) => url === filesUrl());
-  lockDown(panelView.webContents, (url) => mayNavigate(url, doorOrigin()));
+  lockDown(
+    panelView.webContents,
+    (url) => mayNavigate(url, doorOrigin()),
+    (url) => externalLink(url, doorOrigin()),
+  );
   win.contentView.addChildView(filesView);
   win.contentView.addChildView(panelView);
   win.on("resize", layout);
@@ -140,8 +175,9 @@ function createWindow() {
 }
 
 function loadPanel() {
-  const door = link?.door;
+  const door = supervisor.door;
   if (!panelView || !door) return;
+  shownDoor = `${door.origin} ${door.token}`;
   // The address carries no token: the header and the session storage do (panel-preload).
   void panelView.webContents.loadURL(doorRoot(door.url));
 }
@@ -166,50 +202,17 @@ function buildMenu() {
 }
 
 /** The state the files view shows: where the engine is and what the door serves. */
-const viewState = () => ({
-  locale,
-  dataDir: options.dataDir,
-  connected: !!link?.door,
-  door: link?.door ? { url: link.door.url, staticDir: link.door.staticDir, openedHere: link.door.openedHere } : null,
-  panelBuilt: !!link?.door?.staticDir,
-  error: startError,
-});
-
-async function connect() {
-  link = new EngineLink({
+const viewState = () => {
+  const door = supervisor.door;
+  return {
+    locale,
     dataDir: options.dataDir,
-    enginePath: options.enginePath,
-    runtime: runtime(),
-    host,
-    name: "desktop",
-    logFile: path.join(options.profileDir, "logs", "engine.log"),
-  });
-  await link.connect();
-  await link.openDoor(options.panelDir);
-  link.onEvent((e) => {
-    if (e.type === "projects/changed" || e.type === "project/changed") tellFiles({ type: e.type });
-  });
-  link.onClose(() => {
-    if (quitting) return;
-    startError = "The engine stopped";
-    tellFiles({ type: "state" });
-    setTimeout(() => void reconnect(), 2000);
-  });
-  startError = "";
-}
-
-async function reconnect() {
-  if (quitting) return;
-  try {
-    await connect();
-    loadPanel();
-    tellFiles({ type: "state" });
-  } catch (e: any) {
-    startError = e?.message ?? String(e);
-    tellFiles({ type: "state" });
-    setTimeout(() => void reconnect(), 5000);
-  }
-}
+    connected: !!door,
+    door: door ? { url: door.url, staticDir: door.staticDir, openedHere: door.openedHere } : null,
+    panelBuilt: !!door?.staticDir,
+    error: supervisor.error,
+  };
+};
 
 /** The sender is this view's main frame, at the address it may be at. */
 function from(event: IpcMainEvent | IpcMainInvokeEvent, view: WebContentsView | null, allowed: (url: string) => boolean) {
@@ -219,19 +222,23 @@ function from(event: IpcMainEvent | IpcMainInvokeEvent, view: WebContentsView | 
 function wireIpc() {
   // The panel's session storage takes the door's token at document start, as the door's sign-in page leaves it.
   ipcMain.on("desktop:panel-token", (event) => {
-    event.returnValue = from(event, panelView, (u) => mayNavigate(u, doorOrigin())) ? (link?.door?.token ?? null) : null;
+    event.returnValue = from(event, panelView, (u) => mayNavigate(u, doorOrigin())) ? (supervisor.door?.token ?? null) : null;
   });
-  // The system's dialogs for the panel, once the panel takes a host's handlers (workbench-web W5).
-  ipcMain.handle("desktop:host", async (event, name: unknown, params: unknown) => {
-    if (!from(event, panelView, (u) => mayNavigate(u, doorOrigin()))) throw new Error("Not allowed");
-    if (typeof name !== "string" || !(hostNames as readonly string[]).includes(name)) throw new Error("No such host function");
-    return host[name](params);
-  });
-  const files = () => filesBridge({ call: (m, p) => link!.call(m, p) });
+  // No bridge to the system's dialogs or file manager is offered to the panel: only the engine asks for them,
+  // on the application's own connection. The panel's comes with workbench-web W5 (docs/decisions.md, 4).
+  // The files view reads through the link that is open; it never connects or starts an engine itself.
+  const files = () =>
+    filesBridge({
+      call: (m, p) => {
+        const l = supervisor.link;
+        if (!l?.door) throw new Error("The engine could not be reached");
+        return l.call(m, p);
+      },
+    });
   ipcMain.handle("desktop:files", async (event, kind: unknown, params: unknown) => {
     if (!from(event, filesView, (u) => u === filesUrl())) throw new Error("Not allowed");
     if (kind === "state") return viewState();
-    if (!link?.door) throw new Error("The engine could not be reached");
+    if (!supervisor.door) throw new Error("The engine could not be reached");
     if (typeof kind !== "string" || !(filesRequests as readonly string[]).includes(kind)) throw new Error("No such request");
     const bridge = files() as Record<string, (p: any) => Promise<unknown>>;
     return bridge[kind]((params ?? {}) as any);
@@ -242,9 +249,19 @@ function wireIpc() {
 function wirePanelSession() {
   const s = session.fromPartition("scholay-panel");
   s.webRequest.onBeforeSendHeaders({ urls: ["http://127.0.0.1/*", "http://localhost/*"] }, (details, callback) => {
-    const door = link?.door;
+    const door = supervisor.door;
     if (door && takesToken(details.url, door.origin)) details.requestHeaders["Authorization"] = `Bearer ${door.token}`;
     callback({ requestHeaders: details.requestHeaders });
+  });
+  // A strict content security policy on the door's documents, beside the door's own (both apply).
+  s.webRequest.onHeadersReceived({ urls: ["http://127.0.0.1/*", "http://localhost/*"] }, (details, callback) => {
+    const door = supervisor.door;
+    const headers = details.responseHeaders ?? {};
+    if (door && takesToken(details.url, door.origin)) {
+      const key = Object.keys(headers).find((k) => k.toLowerCase() === "content-security-policy") ?? "Content-Security-Policy";
+      headers[key] = [...(headers[key] ?? []), panelCsp(door.origin)];
+    }
+    callback({ responseHeaders: headers });
   });
   for (const ses of [s, session.defaultSession]) {
     ses.setPermissionRequestHandler((_w, _p, cb) => cb(false));
@@ -275,11 +292,20 @@ async function capture(file: string) {
   fs.writeFileSync(file, nativeImage.createFromBitmap(out, { width, height }).toPNG());
 }
 
-app.on("second-instance", () => {
+app.on("second-instance", (_event, _argv, _cwd, data) => {
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
+  // The first launch keeps its own data folder; say so when the second asked for another.
+  const asked = (data as { dataDir?: unknown } | null)?.dataDir;
+  if (typeof asked === "string" && asked !== options.dataDir)
+    void dialog.showMessageBox(win, {
+      type: "info",
+      message: t("Scholay Workbench is already open with another data folder"),
+      detail: t("This window shows {open}. To open {asked}, quit the application first.", { open: options.dataDir, asked }),
+      buttons: [t("OK")],
+    });
 });
 app.on("activate", () => {
   if (!win && !quitting) {
@@ -296,7 +322,7 @@ app.on("will-quit", (event) => {
   event.preventDefault();
   quitting = true;
   // Close the served door if it was opened here; door 1 closes and the engine stops by itself once idle.
-  void (link?.close() ?? Promise.resolve()).finally(() => {
+  void supervisor.stop().finally(() => {
     closed = true;
     app.quit();
   });
@@ -308,13 +334,7 @@ app.whenReady().then(async () => {
   wireIpc();
   buildMenu();
   createWindow();
-  try {
-    await connect();
-    loadPanel();
-  } catch (e: any) {
-    startError = e?.message ?? String(e);
-    if (!options.capture) setTimeout(() => void reconnect(), 5000);
-  }
+  await supervisor.start();
   tellFiles({ type: "state" });
   if (options.capture) {
     const file = options.capture;
@@ -322,14 +342,20 @@ app.whenReady().then(async () => {
       await new Promise((r) => setTimeout(r, 3000));
       try {
         await capture(file);
-        console.log(JSON.stringify({ captured: file, door: link?.door?.url ?? null, error: startError || null }));
+        // What the panel's page can reach: no bridge, and an injected inline script does not run.
+        const page = supervisor.door
+          ? await panelView!.webContents.executeJavaScript(
+              `(() => { const s = document.createElement("script"); s.textContent = "window.__injected = true"; document.head.appendChild(s); return { bridge: typeof window.scholayDesktop, injectedRan: window.__injected === true, token: !!sessionStorage.getItem("scholay.sessionToken") }; })()`,
+            )
+          : null;
+        console.log(JSON.stringify({ captured: file, door: supervisor.door?.url ?? null, error: supervisor.error || null, page }));
       } catch (e: any) {
         console.error(`capture failed: ${e?.message ?? e}`);
         process.exitCode = 1;
       }
       app.quit();
     };
-    if (panelView && link?.door && panelView.webContents.isLoading()) panelView.webContents.once("did-stop-loading", () => void settle());
+    if (panelView && supervisor.door && panelView.webContents.isLoading()) panelView.webContents.once("did-stop-loading", () => void settle());
     else void settle();
   }
 });

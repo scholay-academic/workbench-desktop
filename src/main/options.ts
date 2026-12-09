@@ -24,6 +24,8 @@ export type Options = {
   capture: string | null;
   /** The interface language, instead of the system's (checks only). */
   locale: string | null;
+  /** Development-only options given to a packaged application, and so not used. */
+  ignored: string[];
 };
 
 export type Place = { platform: NodeJS.Platform; home: string; env: Record<string, string | undefined> };
@@ -46,8 +48,17 @@ export function defaultProfileDir(p: Place): string {
   return path.join(p.env.XDG_CONFIG_HOME ?? path.join(p.home, ".config"), "scholay-workbench-desktop");
 }
 
-/** Read the options from the command line and the environment; `resources` is where the engine and panel ship. */
-export function readOptions(argv: string[], place: Place, resources: { engine: string; panel: string | null }): Options {
+/**
+ * Read the options from the command line and the environment; `resources` is where the engine and panel ship.
+ *
+ * `developer` is true only for an unpackaged build (`app.isPackaged` false). Only then may the engine's script,
+ * the Node it runs on and the panel's folder be replaced (`--engine`, `--node`, `--panel` and `SCHOLAY_ENGINE`,
+ * `SCHOLAY_NODE`, `SCHOLAY_PANEL`): a packaged application runs only what it carries, so no flag or environment
+ * variable can make it run another program under its identity or serve other pages in its window; such options
+ * are ignored and listed in `ignored`. The data
+ * folder, the profile, the language and a check's picture may be named in either.
+ */
+export function readOptions(argv: string[], place: Place, resources: { engine: string; panel: string | null }, developer = false): Options {
   const flag = (name: string) => {
     const i = argv.indexOf(name);
     if (i < 0) return null;
@@ -56,6 +67,15 @@ export function readOptions(argv: string[], place: Place, resources: { engine: s
     return v;
   };
   const env = place.env;
+  const ignored: string[] = [];
+  const dev = (name: string, variable: string) => {
+    const v = flag(name) ?? env[variable] ?? null;
+    if (v !== null && !developer) {
+      ignored.push(name);
+      return null;
+    }
+    return v;
+  };
   const named = flag("--data-dir") ?? env.SCHOLAY_DATA_DIR ?? null;
   const dataDir = path.resolve(named ?? defaultDataDir(place));
   const profileDir = path.resolve(flag("--profile-dir") ?? env.SCHOLAY_DESKTOP_PROFILE ?? defaultProfileDir(place));
@@ -66,11 +86,12 @@ export function readOptions(argv: string[], place: Place, resources: { engine: s
     dataDir,
     dataDirNamed: named !== null,
     profileDir,
-    enginePath: path.resolve(flag("--engine") ?? env.SCHOLAY_ENGINE ?? resources.engine),
-    panelDir: flag("--panel") ?? env.SCHOLAY_PANEL ?? resources.panel,
-    nodePath: flag("--node") ?? env.SCHOLAY_NODE ?? null,
+    enginePath: path.resolve(dev("--engine", "SCHOLAY_ENGINE") ?? resources.engine),
+    panelDir: dev("--panel", "SCHOLAY_PANEL") ?? resources.panel,
+    nodePath: dev("--node", "SCHOLAY_NODE"),
     capture: flag("--capture"),
     locale: flag("--locale") ?? env.SCHOLAY_LOCALE ?? null,
+    ignored,
   };
 }
 

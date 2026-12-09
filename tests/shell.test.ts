@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { defaultDataDir, readOptions, type Place } from "../src/main/options.ts";
-import { doorRoot, mayNavigate, originOf, takesToken } from "../src/main/served.ts";
+import { doorRoot, externalLink, mayNavigate, originOf, panelCsp, takesToken } from "../src/main/served.ts";
 import { resolveLocale, translate } from "../src/main/i18n.ts";
 import { menuTemplate } from "../src/main/menu.ts";
 
@@ -82,4 +82,51 @@ test("the menu's labels are translated and its commands are the shell's own", ()
   assert.ok(!view.some((i) => i.label === "Developer Tools"), "no developer tools unless asked");
   const other = menuTemplate((s) => s, { toggleFiles() {}, reloadPanel() {} }, "linux");
   assert.equal(other[0].label, "File");
+});
+
+test("a packaged application ignores the development options; an unpackaged build takes them", () => {
+  const argv = ["app", "--data-dir", "/tmp/d", "--engine", "/x/evil.mjs", "--node", "/x/node", "--panel", "/x/panel"];
+  const env = { SCHOLAY_ENGINE: "/y/evil.mjs", SCHOLAY_NODE: "/y/node", SCHOLAY_PANEL: "/y/panel" };
+  const packaged = readOptions(argv, { ...mac, env }, carried, false);
+  assert.equal(packaged.enginePath, carried.engine);
+  assert.equal(packaged.nodePath, null);
+  assert.equal(packaged.panelDir, carried.panel);
+  assert.deepEqual(packaged.ignored, ["--engine", "--panel", "--node"]);
+  assert.equal(packaged.dataDir, "/tmp/d", "the data folder may still be named");
+  const fromEnv = readOptions(["app"], { ...mac, env }, carried, false);
+  assert.equal(fromEnv.enginePath, carried.engine);
+  const dev = readOptions(argv, mac, carried, true);
+  assert.equal(dev.enginePath, "/x/evil.mjs");
+  assert.equal(dev.nodePath, "/x/node");
+  assert.equal(dev.panelDir, "/x/panel");
+  assert.deepEqual(dev.ignored, []);
+});
+
+test("links the panel opens in a new window: sites off this machine only", () => {
+  const door = "http://127.0.0.1:41234";
+  assert.equal(externalLink("https://doi.org/10.1000/xyz", door), "https://doi.org/10.1000/xyz");
+  assert.equal(externalLink("http://example.com/a?b=1", door), "http://example.com/a?b=1");
+  for (const bad of [
+    "http://127.0.0.1:41234/x",
+    "http://127.0.0.1:9999/",
+    "http://localhost:3000/",
+    "http://[::1]:80/",
+    "http://app.localhost/",
+    "file:///Applications/Calculator.app",
+    "javascript:alert(1)",
+    "obsidian://open?path=/",
+    "smb://server/share",
+    "https://user:pass@example.com/",
+    "not a url",
+  ])
+    assert.equal(externalLink(bad, door), null, bad);
+});
+
+test("the panel's content security policy: own origin and its WebSocket, no inline script", () => {
+  const csp = panelCsp("http://127.0.0.1:41234");
+  assert.match(csp, /script-src 'self'(;|$)/);
+  assert.match(csp, /connect-src 'self' ws:\/\/127\.0\.0\.1:41234/);
+  assert.match(csp, /object-src 'none'/);
+  assert.doesNotMatch(csp, /unsafe-eval/);
+  assert.doesNotMatch(csp, /script-src[^;]*unsafe-inline/);
 });

@@ -152,7 +152,10 @@ export class EngineLink {
       for (const l of this.listeners) l(e);
     });
     client.onClose(() => {
-      if (this.client === client) this.client = null;
+      if (this.client !== client) return;
+      // The engine is gone: its door went with it.
+      this.client = null;
+      this.door = null;
       for (const l of this.closedListeners) l();
     });
     this.client = client;
@@ -182,9 +185,10 @@ export class EngineLink {
     return this.door;
   }
 
+  /** Call an operation on the open connection. It never connects or starts an engine by itself. */
   async call<T = any>(method: string, params: unknown = {}): Promise<T> {
-    if (!this.client) await this.connect();
-    return this.client!.call<T>(method, params);
+    if (!this.client) throw new Error("The engine could not be reached");
+    return this.client.call<T>(method, params);
   }
 
   onEvent(fn: (event: EngineEvent) => void) {

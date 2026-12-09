@@ -2,7 +2,7 @@
 
 ## 1. The shell stays Electron (D1, 2026-12-09)
 
-**Decided.** The application keeps Electron, which the earlier application is built on (Electron 45.6.2 at the time of writing). The engine runs on Electron's own Node: the application starts its own executable with `ELECTRON_RUN_AS_NODE=1` and the engine's `engine.mjs`. A Node the person names (`--node`, `SCHOLAY_NODE`) is used instead when given.
+**Decided.** The application keeps Electron, which the earlier application is built on (Electron 45.6.2 at the time of writing). The engine runs on Electron's own Node: the application starts its own executable with `ELECTRON_RUN_AS_NODE=1` and the engine's `engine.mjs`. A Node named with `--node` or `SCHOLAY_NODE` is used instead, in an unpackaged build only (6).
 
 **Why.**
 
@@ -29,11 +29,21 @@ The application reads the served door's token from `serve.json`. It never puts t
 - the panel's session (an in-memory partition of its own) adds `Authorization: Bearer <token>` to every request to the door's origin and to no other address, so the door serves the panel's static files without its sign-in page;
 - the panel's preload asks the main process for the token at document start and leaves it in the page's session storage under `scholay.sessionToken`. The door's own sign-in page leaves it in the same place, and the panel reads it there to open its WebSocket. The main process answers only the panel's main frame, and only at the door's origin.
 
-The window loads the door's root. Its view may navigate to the door's origin and nowhere else. It opens no new window, attaches no webview and is granted no permission. Both views run with `contextIsolation`, `sandbox` and without `nodeIntegration`. The door's `--origin` is not needed: the panel is loaded from the door's own origin.
+The window loads the door's root. Its view may navigate to the door's origin and nowhere else. It opens no window of its own, attaches no webview and is granted no permission. Both views run with `contextIsolation`, `sandbox` and without `nodeIntegration`. The door's `--origin` is not needed: the panel is loaded from the door's own origin.
+
+The panel's preload exposes nothing to the page. Only the token is put into session storage.
+
+**Content security policy.** The served door sends only `frame-ancestors 'self'`. The application adds a second policy to every response from the door's origin in the panel's session (`panelCsp` in `src/main/served.ts`): scripts, fonts and connections from the door's own origin and its WebSocket only, no inline or evaluated script, no plugins, no `<base>`, and forms posted only to the door. Inline styles stay allowed, since the panel sets them. Both policies apply. This is hardening, not a product rule. The engine and web teams are asked to send such a policy from the door itself, so a browser gets it too. Checked on the packaged application: an inline script injected into the panel's page does not run (`npm run capture` prints `injectedRan: false`). The door's own sign-in page needs an inline handler and no longer works in the window. It is not needed there, because the token travels in a header.
+
+**Links out.** A link the panel opens in a new window (`target="_blank"`, `window.open`) goes to the system's browser when it is an http or https address off this machine (`externalLink`). Any other address is refused. A link that would navigate the panel's view in place is refused without a message. The view never leaves the door's origin.
 
 ## 4. Host requests: the system's dialogs, answered in the main process
 
-The application's door 1 connection answers `pickFiles`, `pickSavePath`, `confirm`, `open`, `reveal` and `openVault` with Electron's dialogs and shell (`src/main/host.ts`). A confirmation shows the engine's text, translated. The panel's own WebSocket connection still answers with the panel's browser handlers, because the panel takes a host's handlers only from W5. The panel's preload already offers the system's dialogs as `window.scholayDesktop.host` for that step. So a host request reaches the system's dialogs today when a call is made by the application itself, and not yet when the panel makes it.
+The application's door 1 connection answers `pickFiles`, `pickSavePath`, `confirm`, `open`, `reveal` and `openVault` with Electron's dialogs and shell (`src/main/host.ts`). A confirmation shows the engine's text, translated. The tests route these to a recorder. That the real dialogs appear was not checked in a test.
+
+The panel's own WebSocket connection still answers with the panel's browser handlers (a file input, `window.confirm`), because the panel takes a host's handlers only from W5. So a host request reaches the system's dialogs today when a call is made on the application's own connection, and not when the panel makes it.
+
+**The panel gets no bridge of its own choosing.** An earlier build offered the panel `window.scholayDesktop.host.{pickFiles, pickSavePath, confirm, open, reveal, openVault}` and passed the page's name and parameters straight to the handlers. That reversed the host-request model. The page, not the engine, chose what was opened. `open` is `shell.openPath`, which launches an `.app` or `.command` file. Any script in the panel's origin could then run a program, including injected content or a door another client opened on a folder of its own. The bridge was removed from the preload and from the main process. When it returns with W5, the main process answers a panel call only if it matches a host request the engine has sent on the panel's connection and is still waiting on (same request id and name). The engine stays the only one that decides what is opened.
 
 ## 5. A window of two views
 
@@ -41,8 +51,33 @@ One `BaseWindow` holds two `WebContentsView`s. On the left is the files view, th
 
 ## 6. The data folder
 
-The default data folder (the engine's own, `~/Library/Application Support/Scholay Workbench` on macOS) is used only when the person runs the application and names none. Tests and checks name a temporary one (`--data-dir`, `SCHOLAY_DATA_DIR`). `npm run dev` makes a temporary one unless one is named. Electron's own user data goes to a separate profile folder (`Scholay Workbench Desktop`, or `--profile-dir`), which may not lie inside the data folder.
+The default data folder (the engine's own, `~/Library/Application Support/Scholay Workbench` on macOS) is used only when the person runs the application and names none. Tests and checks name a temporary one (`--data-dir`, `SCHOLAY_DATA_DIR`). `npm run dev` makes a temporary one unless one is named. Electron's own user data goes to a separate profile folder (`Scholay Workbench Desktop`, or `--profile-dir`), which may not lie inside the data folder. The packaged application in `release/` therefore opens the person's real data when it is double-clicked. The README warns about this.
+
+The application runs once per profile (Electron's single-instance lock, which is keyed to the profile). A second launch hands its data folder to the first. If the folders differ, the first says so in a message and keeps its own folder. Two data folders side by side need two profiles.
+
+**Development options.** `--engine`, `--node` and `--panel`, and their environment variables, replace the engine's script, the Node it runs on and the panel's folder. They are taken only when the application is not packaged. In a signed application they would let an environment variable run any program under the application's identity, or serve other pages in its window. A packaged application ignores them and says so on its standard error. `--data-dir`, `--profile-dir`, `--locale` and `--capture` stay.
+
+**Keeping the link** (`src/main/supervisor.ts`). One attempt to connect runs at a time. A link that connected but could not open the door is closed before the next attempt, so retries leave no connections behind to keep the engine from going idle. When the engine goes away, the link and its door are dropped at once. The files view then says the engine stopped instead of using a dead door, and the application connects again, starting an engine if none runs. A link never connects or starts an engine by itself when it is called, so the files view cannot race the reconnection. A new door has a new token and perhaps a new port, so the panel is loaded again. `tests/engine-link.test.ts` ("keeping the link") kills a real engine and checks this.
 
 ## 7. The protocol package comes from a local build for now
 
 `@scholay-workbench/protocol` is installed from a local build (`package.json`). It moves to the published npm package once that is published. esbuild bundles it into the main process, so the packaged application carries no `node_modules`.
+
+## 8. Electron's fuses (2026-12-09)
+
+The package sets Electron's fuses (`build.electronFuses` in `package.json`, written by electron-builder through `@electron/fuses` before signing):
+
+| Fuse | Set | Why |
+| --- | --- | --- |
+| `RunAsNode` | on | The engine runs on the application's own executable with `ELECTRON_RUN_AS_NODE` (1). Whether it stays on is D4's question. |
+| `EnableNodeOptionsEnvironmentVariable` | off | `NODE_OPTIONS` could load code into the application. This also turns off `NODE_EXTRA_CA_CERTS`, for the engine as well. If a person behind a proxy with its own certificate needs it, the engine has to take certificates another way. |
+| `EnableNodeCliInspectArguments` | off | No `--inspect` debugger, no `SIGUSR1` inspector in the shipped application. |
+| `EnableEmbeddedAsarIntegrityValidation` | on | `app.asar` must match the hash in `Info.plist`. |
+| `OnlyLoadAppFromAsar` | on | The application's code is loaded from `app.asar` only. |
+| `EnableCookieEncryption` | on | The panel's session keeps no cookie, but none would be stored in plain text. |
+| `LoadBrowserProcessSpecificV8Snapshot` | off | Electron's default. |
+| `GrantFileProtocolExtraPrivileges` | on, for now | The files view is loaded from `file://`. Moving it to a custom protocol would let this fuse go off. |
+
+`resetAdHocDarwinSignature` is on. Changing the fuses breaks the executable's ad hoc signature, and on Apple silicon macOS then kills the unsigned application at start. This was seen: the first package with fuses was killed at once. D4's real signing replaces the ad hoc signature.
+
+Checked on the packaged application (`npx @electron/fuses read`, then a launch on a temporary folder): the fuses read as above. The application started its own engine as Node, opened the door, showed the panel and ignored `SCHOLAY_ENGINE`.

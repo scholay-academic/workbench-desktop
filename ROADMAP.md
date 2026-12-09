@@ -18,7 +18,13 @@ No dates are promised.
 
 ## D2. A shell over the engine
 
-**Status: built (2026-12-09).** The application finds or starts the one engine for its data folder, opens the served door through door 1, and loads the panel behind the door's token, never with the token in an address. Its window is locked to the door's origin. It answers host requests with the system's dialogs on its own connection. Tested against a real built engine on temporary folders. The window was launched with a temporary data folder, from source and from the unsigned package, and pictured with its own `capturePage`. Still open: the panel's own host requests go to the system's dialogs only once the panel takes a host's handlers (workbench-web W5).
+**Status: built in part (2026-12-09); not done.** The application finds or starts the one engine for its data folder, opens the served door through door 1, and loads the panel behind the door's token, never with the token in an address. Its window is locked to the door's origin, the panel's documents get a strict content security policy, and the panel is offered no bridge to the system. When the engine goes away, the link and its door are dropped and a new engine and door take their place (tested by killing a real engine). Tested against a real built engine on temporary folders. The window was launched with a temporary data folder, from source and from the unsigned package (with Electron's fuses set), and pictured with its own `capturePage`.
+
+Still open, and why D2 is not done:
+
+- The panel's own host requests are not native. A `pickFiles` or `confirm` the engine sends on the panel's connection opens the browser's own dialog, not a system dialog. This waits for workbench-web W5, and then the application answers only a request the engine has sent and is still waiting on (`docs/decisions.md`, 4).
+- The system's dialogs themselves were never shown in a test: the tests route host requests to a recorder in place of Electron's `dialog` and `shell`.
+- The window's own recovery after the engine stopped was not pictured: the recovery is tested in the main process's logic, not in a launched window.
 
 The application starts or attaches to the one engine for its data folder, shows the panel, and answers the engine's host requests (open a file, pick a folder, show a notice). No rule in the application.
 
@@ -32,6 +38,6 @@ The application starts or attaches to the one engine for its data folder, shows 
 
 ## D4. Installers
 
-**Status: not started.** An unsigned macOS application can be built locally (`npm run package:mac`). Whether Electron's `RunAsNode` fuse stays on is decided here (`docs/decisions.md`, 1).
+**Status: not started.** An unsigned macOS application can be built locally (`npm run package:mac`), with Electron's fuses set (`docs/decisions.md`, 8). Whether the `RunAsNode` fuse stays on is decided here (`docs/decisions.md`, 1).
 
 macOS (signed and notarised), Windows, Linux; updates; the engine and its tools set up on first run.
