@@ -1,0 +1,77 @@
+/**
+ * Where the application finds what it needs: the data folder, its own profile, the engine and the panel.
+ *
+ * The default data folder is used only when the person runs the application for real and names none. Every
+ * test and check names a temporary one, by `--data-dir <folder>` or `SCHOLAY_DATA_DIR`. The application's own
+ * profile (Electron's user data: window state, caches) is never the data folder.
+ */
+import os from "node:os";
+import path from "node:path";
+
+export type Options = {
+  dataDir: string;
+  /** The data folder was named (flag or environment), not taken by default. */
+  dataDirNamed: boolean;
+  /** Electron's user data folder for this application. */
+  profileDir: string;
+  /** The engine's entry (`engine.mjs`). */
+  enginePath: string;
+  /** The built panel's folder (index.html, app.js, app.css), or null when there is none. */
+  panelDir: string | null;
+  /** A Node executable to run the engine with instead of the application's own. */
+  nodePath: string | null;
+  /** Write a picture of the window to this file once it has loaded, then quit (checks only). */
+  capture: string | null;
+  /** The interface language, instead of the system's (checks only). */
+  locale: string | null;
+};
+
+export type Place = { platform: NodeJS.Platform; home: string; env: Record<string, string | undefined> };
+
+/**
+ * The engine's default data folder on this system. It is the engine's convention (`dataDirOf` in the main
+ * repository's `packages/core/platform.ts`), repeated here only so the application can find the lock of an
+ * engine that already runs.
+ */
+export function defaultDataDir(p: Place): string {
+  if (p.platform === "darwin") return path.join(p.home, "Library", "Application Support", "Scholay Workbench");
+  if (p.platform === "win32") return path.join(p.env.APPDATA ?? path.join(p.home, "AppData", "Roaming"), "Scholay Workbench");
+  return path.join(p.env.XDG_DATA_HOME ?? path.join(p.home, ".local", "share"), "scholay-workbench");
+}
+
+/** The application's own profile, beside but never inside the engine's data folder. */
+export function defaultProfileDir(p: Place): string {
+  if (p.platform === "darwin") return path.join(p.home, "Library", "Application Support", "Scholay Workbench Desktop");
+  if (p.platform === "win32") return path.join(p.env.APPDATA ?? path.join(p.home, "AppData", "Roaming"), "Scholay Workbench Desktop");
+  return path.join(p.env.XDG_CONFIG_HOME ?? path.join(p.home, ".config"), "scholay-workbench-desktop");
+}
+
+/** Read the options from the command line and the environment; `resources` is where the engine and panel ship. */
+export function readOptions(argv: string[], place: Place, resources: { engine: string; panel: string | null }): Options {
+  const flag = (name: string) => {
+    const i = argv.indexOf(name);
+    if (i < 0) return null;
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith("--")) throw new Error(`${name} needs a value`);
+    return v;
+  };
+  const env = place.env;
+  const named = flag("--data-dir") ?? env.SCHOLAY_DATA_DIR ?? null;
+  const dataDir = path.resolve(named ?? defaultDataDir(place));
+  const profileDir = path.resolve(flag("--profile-dir") ?? env.SCHOLAY_DESKTOP_PROFILE ?? defaultProfileDir(place));
+  const inside = (a: string, b: string) => a === b || a.startsWith(b + path.sep);
+  if (inside(profileDir, dataDir) || inside(dataDir, profileDir))
+    throw new Error("The application's profile and the data folder must be apart");
+  return {
+    dataDir,
+    dataDirNamed: named !== null,
+    profileDir,
+    enginePath: path.resolve(flag("--engine") ?? env.SCHOLAY_ENGINE ?? resources.engine),
+    panelDir: flag("--panel") ?? env.SCHOLAY_PANEL ?? resources.panel,
+    nodePath: flag("--node") ?? env.SCHOLAY_NODE ?? null,
+    capture: flag("--capture"),
+    locale: flag("--locale") ?? env.SCHOLAY_LOCALE ?? null,
+  };
+}
+
+export const placeOfProcess = (): Place => ({ platform: process.platform, home: os.homedir(), env: process.env });
