@@ -2,7 +2,8 @@
  * The application's main process: one window over the engine. On start it finds or starts the one engine for
  * its data folder, opens the served door through door 1, and shows two views: the project's files (its own page,
  * read through operations) and the panel the door serves, behind the door's token. It answers the engine's host
- * requests with the system's dialogs. It holds no rule.
+ * requests with the system's dialogs: those on its own connection, and those on the panel's that the panel passes
+ * to `window.scholayHost` and that the engine is still waiting on (src/main/panel-host.ts). It holds no rule.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +11,10 @@ import { BaseWindow, Menu, WebContentsView, app, dialog, ipcMain, nativeImage, n
 import { EngineLink, type Runtime } from "./engine-link.ts";
 import { EngineSupervisor } from "./supervisor.ts";
 import { filesBridge, filesRequests } from "./files.ts";
-import { hostHandlers, type Native } from "./host.ts";
+import { hostHandlers, hostNames, type Native } from "./host.ts";
+import { PanelHostRequests, rpcUrlOf } from "./panel-host.ts";
+import { recordingNative } from "./recorder.ts";
+import { readPlan, runPlan } from "./capture.ts";
 import { resolveLocale, translator } from "./i18n.ts";
 import { menuTemplate } from "./menu.ts";
 import { readOptions, placeOfProcess, type Options } from "./options.ts";
@@ -50,7 +54,7 @@ let filesShown = true;
 let quitting = false;
 const filesWidth = 260;
 
-const native = (): Native => ({
+const systemNative = (): Native => ({
   showOpenDialog: (o) => (win ? dialog.showOpenDialog(win, o) : dialog.showOpenDialog(o)),
   showSaveDialog: (o) => (win ? dialog.showSaveDialog(win, o) : dialog.showSaveDialog(o)),
   showMessageBox: (o) => (win ? dialog.showMessageBox(win, o) : dialog.showMessageBox(o)),
@@ -58,7 +62,9 @@ const native = (): Native => ({
   showItemInFolder: (p) => shell.showItemInFolder(p),
   openExternal: (url) => shell.openExternal(url),
 });
-const host = hostHandlers(native(), t);
+// A check may replace the system's dialogs with a recorder (unpackaged builds only; options.ts).
+const recorder = options.recordHost ? recordingNative(options.recordHost) : null;
+const host = hostHandlers(recorder ?? systemNative(), t);
 
 /** The engine runs on the application's own Node (Electron's, run as Node), unless a Node is named. */
 const runtime = (): Runtime =>
@@ -90,6 +96,40 @@ const supervisor = new EngineSupervisor({
 let shownDoor: string | null = null;
 
 const doorOrigin = () => supervisor.door?.origin ?? null;
+
+/** The host requests the engine sent on the panel's own sockets and still waits on, seen through the view's debugger. */
+const panelRequests = new PanelHostRequests(() => rpcUrlOf(doorOrigin()));
+
+/**
+ * Watch the panel's WebSockets to the door with the view's debugger (Chromium's Network domain), so a call to
+ * `window.scholayHost` is answered only for a host request the engine sent there. If the debugger cannot attach,
+ * nothing is seen and every such call is refused: the panel then says the host function failed.
+ */
+function watchPanelSockets(contents: WebContents) {
+  const dbg = contents.debugger;
+  const attach = () => {
+    try {
+      if (!dbg.isAttached()) dbg.attach("1.3");
+      void dbg.sendCommand("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }).catch((e) => console.error(`panel watch: ${e?.message ?? e}`));
+    } catch (e: any) {
+      console.error(`panel watch: the debugger did not attach: ${e?.message ?? e}`);
+    }
+  };
+  dbg.on("message", (_event, method, p: any) => {
+    if (method === "Network.webSocketCreated") panelRequests.socketCreated(p.requestId, p.url);
+    else if (method === "Network.webSocketFrameReceived") panelRequests.frameReceived(p.requestId, p.response?.opcode, p.response?.payloadData);
+    else if (method === "Network.webSocketFrameSent") panelRequests.frameSent(p.requestId, p.response?.opcode, p.response?.payloadData);
+    else if (method === "Network.webSocketClosed") panelRequests.socketClosed(p.requestId);
+  });
+  dbg.on("detach", () => {
+    // Developer tools took over, or the view is going: forget what was seen; attach again while the view lives.
+    panelRequests.clear();
+    setTimeout(() => {
+      if (!contents.isDestroyed()) attach();
+    }, 500);
+  });
+  attach();
+}
 
 function layout() {
   if (!win || !filesView || !panelView) return;
@@ -152,6 +192,7 @@ function createWindow() {
     (url) => mayNavigate(url, doorOrigin()),
     (url) => externalLink(url, doorOrigin()),
   );
+  watchPanelSockets(panelView.webContents);
   win.contentView.addChildView(filesView);
   win.contentView.addChildView(panelView);
   win.on("resize", layout);
@@ -178,6 +219,7 @@ function loadPanel() {
   const door = supervisor.door;
   if (!panelView || !door) return;
   shownDoor = `${door.origin} ${door.token}`;
+  panelRequests.clear();
   // The address carries no token: the header and the session storage do (panel-preload).
   void panelView.webContents.loadURL(doorRoot(door.url));
 }
@@ -224,8 +266,21 @@ function wireIpc() {
   ipcMain.on("desktop:panel-token", (event) => {
     event.returnValue = from(event, panelView, (u) => mayNavigate(u, doorOrigin())) ? (supervisor.door?.token ?? null) : null;
   });
-  // No bridge to the system's dialogs or file manager is offered to the panel: only the engine asks for them,
-  // on the application's own connection. The panel's comes with workbench-web W5 (docs/decisions.md, 4).
+  // scholayHost.sessionToken(): the door's token now, for a panel whose kept token the door refused.
+  ipcMain.handle("desktop:panel-token-now", (event) =>
+    from(event, panelView, (u) => mayNavigate(u, doorOrigin())) ? (supervisor.door?.token ?? null) : null,
+  );
+  // scholayHost.<name>(params, request): answered only for a host request the engine sent on the panel's own
+  // socket and still waits on, with the engine's params; the page's params never reach the handler.
+  ipcMain.handle("desktop:host", async (event, name: unknown, request: unknown) => {
+    if (!from(event, panelView, (u) => mayNavigate(u, doorOrigin()))) throw new Error(t("Not allowed"));
+    const waiting = await panelRequests.takeWhenSeen(name, (request ?? {}) as Record<string, unknown>);
+    recorder?.note({ panel: name, request, answered: !!waiting, engineParams: waiting?.params ?? null });
+    if (!waiting) throw new Error(t("The engine is not waiting for this answer"));
+    const handler = (host as Record<string, (p: unknown) => unknown>)[waiting.name];
+    if (!(hostNames as readonly string[]).includes(waiting.name) || typeof handler !== "function") throw new Error(t("Not allowed"));
+    return handler(waiting.params);
+  });
   // The files view reads through the link that is open; it never connects or starts an engine itself.
   const files = () =>
     filesBridge({
@@ -342,13 +397,23 @@ app.whenReady().then(async () => {
       await new Promise((r) => setTimeout(r, 3000));
       try {
         await capture(file);
-        // What the panel's page can reach: no bridge, and an injected inline script does not run.
+        // What the panel's page can reach: scholayHost's functions and nothing else of the application's, and an
+        // injected inline script does not run.
         const page = supervisor.door
           ? await panelView!.webContents.executeJavaScript(
-              `(() => { const s = document.createElement("script"); s.textContent = "window.__injected = true"; document.head.appendChild(s); return { bridge: typeof window.scholayDesktop, injectedRan: window.__injected === true, token: !!sessionStorage.getItem("scholay.sessionToken") }; })()`,
+              `(() => { const s = document.createElement("script"); s.textContent = "window.__injected = true"; document.head.appendChild(s); const h = window.scholayHost; return { scholayHost: h ? Object.keys(h).sort() : null, oldBridge: typeof window.scholayDesktop, require: typeof window.require, injectedRan: window.__injected === true, token: !!sessionStorage.getItem("scholay.sessionToken") }; })()`,
             )
           : null;
-        console.log(JSON.stringify({ captured: file, door: supervisor.door?.url ?? null, error: supervisor.error || null, page }));
+        // A check's steps in the panel (unpackaged builds only).
+        let steps: unknown = null;
+        if (options.capturePlan && supervisor.door && panelView) {
+          const view = panelView;
+          steps = await runPlan(readPlan(fs.readFileSync(options.capturePlan, "utf8")), {
+            run: (script) => view.webContents.executeJavaScript(script),
+            shot: (f) => capture(f),
+          });
+        }
+        console.log(JSON.stringify({ captured: file, door: supervisor.door?.url ?? null, error: supervisor.error || null, page, steps, waiting: panelRequests.pending.length }));
       } catch (e: any) {
         console.error(`capture failed: ${e?.message ?? e}`);
         process.exitCode = 1;

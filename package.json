@@ -14,7 +14,8 @@
     "node": ">=23.3"
   },
   "devDependencies": {
-    "@scholay-workbench/protocol": "file:/private/tmp/claude-501/s/255479322200/scratchpad/wave2/protocol",
+    "@scholay-workbench/panel": "file:vendor/panel",
+    "@scholay-workbench/protocol": "file:vendor/protocol",
     "@types/node": "24.19.2",
     "electron": "45.6.2",
     "electron-builder": "26.18.0",
@@ -36,7 +37,9 @@
     "check": "npm run typecheck && npm run i18n:check && npm test",
     "capture": "node scripts/build.mjs && node --import tsx scripts/capture.ts",
     "package:mac": "node scripts/build.mjs && electron-builder --mac dir --publish never",
-    "sync:locales": "node scripts/sync-locales.mjs"
+    "sync:locales": "node scripts/sync-locales.mjs",
+    "sync:protocol": "node scripts/sync-protocol.mjs",
+    "sync:panel": "node scripts/sync-panel.mjs"
   },
   "build": {
     "appId": "com.scholay.workbench.desktop",

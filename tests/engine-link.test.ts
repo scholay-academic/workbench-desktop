@@ -16,7 +16,7 @@ import { filesBridge } from "../src/main/files.ts";
 import { EngineSupervisor } from "../src/main/supervisor.ts";
 import { translator } from "../src/main/i18n.ts";
 
-const enginePath = path.join(process.env.SCHOLAY_ENGINE_DIR ?? "/private/tmp/claude-501/s/255479322200/scratchpad/wave2/engine", "engine.mjs");
+const enginePath = path.join(path.resolve(process.env.SCHOLAY_ENGINE_DIR ?? "../workbench/dist/plugin"), "engine.mjs");
 const node: Runtime = { command: process.execPath };
 const scratch = fs.mkdtempSync(path.join(process.env.SCHOLAY_TEST_TMP ?? os.tmpdir(), "desktop-test-"));
 const started = new Set<number>();

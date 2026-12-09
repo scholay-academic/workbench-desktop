@@ -1,6 +1,8 @@
 // Build the application into dist/ (main process, preloads, the files view) and gather what it carries into
-// build/: the engine (from SCHOLAY_ENGINE_DIR, a built engine's folder) and the panel (from SCHOLAY_PANEL_DIR,
-// a built panel's folder). Neither is changed; both are copied.
+// build/: the engine (from SCHOLAY_ENGINE_DIR, a built engine's folder; by default ../workbench/dist/plugin, the
+// public main repository built beside this one) and the panel (vendor/panel/dist, the package workbench-web
+// packs, copied in by `npm run sync:panel`; SCHOLAY_PANEL_DIR names another built panel's folder). Neither is
+// changed; both are copied.
 import fs from "node:fs";
 import path from "node:path";
 import { build } from "esbuild";
@@ -34,8 +36,8 @@ for (const f of ["index.html", "files.css"]) fs.copyFileSync(path.join(root, "sr
 
 // What the application carries: a built engine and a built panel.
 const carried = path.join(root, "build");
-const engineDir = process.env.SCHOLAY_ENGINE_DIR ?? "/private/tmp/claude-501/s/255479322200/scratchpad/wave2/engine";
-const panelDir = process.env.SCHOLAY_PANEL_DIR ?? path.resolve(root, "../scholay-workbench-web/dist");
+const engineDir = path.resolve(root, process.env.SCHOLAY_ENGINE_DIR ?? "../workbench/dist/plugin");
+const panelDir = path.resolve(root, process.env.SCHOLAY_PANEL_DIR ?? "vendor/panel/dist");
 fs.rmSync(carried, { recursive: true, force: true });
 if (!fs.existsSync(path.join(engineDir, "engine.mjs"))) {
   console.error(`No built engine at ${engineDir} (set SCHOLAY_ENGINE_DIR)`);
@@ -45,7 +47,9 @@ if (!fs.existsSync(path.join(engineDir, "engine.mjs"))) {
 const pluginOnly = new Set(["main.js", "manifest.json", "styles.css"]);
 fs.cpSync(engineDir, path.join(carried, "engine"), { recursive: true, filter: (src) => !(path.dirname(src) === engineDir && pluginOnly.has(path.basename(src))) });
 if (fs.existsSync(path.join(panelDir, "index.html"))) {
-  fs.cpSync(panelDir, path.join(carried, "panel"), { recursive: true });
+  // The page the served door serves, and the licences of what its bundle holds; not the VS Code webview build.
+  const webviewOnly = (rel) => rel === "webview" || rel.startsWith(`webview${path.sep}`) || rel.startsWith("webview-html");
+  fs.cpSync(panelDir, path.join(carried, "panel"), { recursive: true, filter: (src) => !webviewOnly(path.relative(panelDir, src)) });
   console.log(`panel from ${panelDir}`);
 } else console.log(`no built panel at ${panelDir}: the window will show what the served door serves`);
 console.log(`engine from ${engineDir}`);

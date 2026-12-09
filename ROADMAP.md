@@ -5,7 +5,7 @@ No dates are promised.
 ## Depends on
 
 - The platform layer and the local service of the main repository (lines A and B of [workbench/ROADMAP.md](https://github.com/scholay-workbench/workbench/blob/main/ROADMAP.md)).
-- The panel ([workbench-web](https://github.com/scholay-workbench/workbench-web)), at least its read-only pages (W2).
+- The panel ([workbench-web](https://github.com/scholay-workbench/workbench-web)): its pages (W2), its editor (W4) and its package for hosts (W5), vendored in `vendor/panel`.
 
 ## D1. Take stock of the earlier application
 
@@ -18,19 +18,19 @@ No dates are promised.
 
 ## D2. A shell over the engine
 
-**Status: built in part (2026-12-09); not done.** The application finds or starts the one engine for its data folder, opens the served door through door 1, and loads the panel behind the door's token, never with the token in an address. Its window is locked to the door's origin, the panel's documents get a strict content security policy, and the panel is offered no bridge to the system. When the engine goes away, the link and its door are dropped and a new engine and door take their place (tested by killing a real engine). Tested against a real built engine on temporary folders. The window was launched with a temporary data folder, from source and from the unsigned package (with Electron's fuses set), and pictured with its own `capturePage`.
+**Status: built (2026-12-09).** The application finds or starts the one engine for its data folder, opens the served door through door 1, and loads the panel behind the door's token, never with the token in an address. Its window is locked to the door's origin and the panel's documents get a strict content security policy. When the engine goes away, the link and its door are dropped and a new engine and door take their place (tested by killing a real engine). The engine's host requests reach the application's handlers on its own connection and on the panel's: the panel calls `window.scholayHost` (workbench-web W5), and the main process answers only a request the engine sent on the panel's connection and still waits on, seen through the view's debugger, with the engine's params (`docs/decisions.md`, 4). Tested against a real built engine on temporary folders. The window was launched with a temporary data folder, from source and from the unsigned package (with Electron's fuses set), and pictured with its own `capturePage`; from source, a host request from the panel was routed to a recorder.
 
-Still open, and why D2 is not done:
+Not checked:
 
-- The panel's own host requests are not native. A `pickFiles` or `confirm` the engine sends on the panel's connection opens the browser's own dialog, not a system dialog. This waits for workbench-web W5, and then the application answers only a request the engine has sent and is still waiting on (`docs/decisions.md`, 4).
-- The system's dialogs themselves were never shown in a test: the tests route host requests to a recorder in place of Electron's `dialog` and `shell`.
+- The system's dialogs themselves: the tests and the window's check route host requests to a recorder in place of Electron's `dialog` and `shell`.
 - The window's own recovery after the engine stopped was not pictured: the recovery is tested in the main process's logic, not in a launched window.
+- A host request from the panel in the packaged application: it takes no recorder, so only `scholayHost`'s presence was seen there.
 
 The application starts or attaches to the one engine for its data folder, shows the panel, and answers the engine's host requests (open a file, pick a folder, show a notice). No rule in the application.
 
 ## D3. The revision
 
-**Status: first part built (2026-12-09).** A project's files in a side tree, read through `projects.list`, `project.files` and `project.readFile`; the application menu; the application's own text in English, Chinese and Japanese. The other items below are not started.
+**Status: built in part (2026-12-09).** A project's files in a side tree, read through `projects.list`, `project.files` and `project.readFile`; the application menu; the application's own text in English, Chinese and Japanese. The panel is workbench-web's package (`vendor/panel`) with its chapter editor (W4): a chapter opens in it in the window (pictured); saving from the window was not driven. The reader and the page-by-page fit to the Obsidian version are not started.
 
 - Layout, interaction and style follow the Obsidian version, page by page.
 - The manuscript editor and the reader from the earlier application, fitted to the panel (W4).

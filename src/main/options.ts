@@ -24,6 +24,16 @@ export type Options = {
   capture: string | null;
   /** The interface language, instead of the system's (checks only). */
   locale: string | null;
+  /**
+   * Steps a check takes in the panel after the first picture (a JSON file; src/main/capture.ts). Unpackaged builds
+   * only: the steps click in the panel's page.
+   */
+  capturePlan: string | null;
+  /**
+   * A folder where the system's dialogs and file manager are replaced by a recorder: every call is written to
+   * `host-calls.jsonl` there and answered from `answers.json` (src/main/recorder.ts). Unpackaged builds only.
+   */
+  recordHost: string | null;
   /** Development-only options given to a packaged application, and so not used. */
   ignored: string[];
 };
@@ -53,7 +63,8 @@ export function defaultProfileDir(p: Place): string {
  *
  * `developer` is true only for an unpackaged build (`app.isPackaged` false). Only then may the engine's script,
  * the Node it runs on and the panel's folder be replaced (`--engine`, `--node`, `--panel` and `SCHOLAY_ENGINE`,
- * `SCHOLAY_NODE`, `SCHOLAY_PANEL`): a packaged application runs only what it carries, so no flag or environment
+ * `SCHOLAY_NODE`, `SCHOLAY_PANEL`), and may a check script the panel or record the host functions
+ * (`--capture-plan`, `--record-host`): a packaged application runs only what it carries, so no flag or environment
  * variable can make it run another program under its identity or serve other pages in its window; such options
  * are ignored and listed in `ignored`. The data
  * folder, the profile, the language and a check's picture may be named in either.
@@ -91,6 +102,8 @@ export function readOptions(argv: string[], place: Place, resources: { engine: s
     nodePath: dev("--node", "SCHOLAY_NODE"),
     capture: flag("--capture"),
     locale: flag("--locale") ?? env.SCHOLAY_LOCALE ?? null,
+    capturePlan: dev("--capture-plan", "SCHOLAY_CAPTURE_PLAN"),
+    recordHost: dev("--record-host", "SCHOLAY_RECORD_HOST"),
     ignored,
   };
 }

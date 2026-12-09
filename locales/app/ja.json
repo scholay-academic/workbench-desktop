@@ -31,5 +31,6 @@
   "Zoom": "拡大/縮小",
   "Bring All to Front": "すべてを手前に移動",
   "Scholay Workbench is already open with another data folder": "Scholay Workbench は別のデータフォルダーで既に開いています",
-  "This window shows {open}. To open {asked}, quit the application first.": "このウインドウは {open} を表示しています。{asked} を開くには、先にアプリケーションを終了してください。"
+  "This window shows {open}. To open {asked}, quit the application first.": "このウインドウは {open} を表示しています。{asked} を開くには、先にアプリケーションを終了してください。",
+  "The engine is not waiting for this answer": "エンジンはこの応答を待っていません"
 }

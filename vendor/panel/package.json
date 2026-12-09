@@ -1,0 +1,28 @@
+{
+  "name": "@scholay-workbench/panel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The panel of Scholay Workbench, built for a host to load: the browser page, the VS Code webview build and its page",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/scholay-workbench/workbench-web.git"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./webview-html": {
+      "types": "./dist/webview-html.d.ts",
+      "default": "./dist/webview-html.js"
+    },
+    "./dist/*": "./dist/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY.md"
+  ]
+}

@@ -31,5 +31,6 @@
   "Zoom": "缩放",
   "Bring All to Front": "全部置于顶层",
   "Scholay Workbench is already open with another data folder": "Scholay Workbench 已用另一个数据文件夹打开",
-  "This window shows {open}. To open {asked}, quit the application first.": "此窗口显示的是 {open}。要打开 {asked}，请先退出本应用。"
+  "This window shows {open}. To open {asked}, quit the application first.": "此窗口显示的是 {open}。要打开 {asked}，请先退出本应用。",
+  "The engine is not waiting for this answer": "引擎并未在等待这一回答"
 }

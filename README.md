@@ -6,19 +6,20 @@ A desktop application for [Scholay Workbench](https://github.com/scholay-workben
 
 ## State
 
-D1 to D3's first part are built. This is an unsigned, local build.
+D1 and D2 are built, and D3 in part. This is an unsigned, local build.
 
 - **D1.** The earlier application was taken stock of (`docs/stocktaking.md`), and the shell stays Electron (`docs/decisions.md`, 1).
-- **D2.** The application is a shell over the engine. On start it finds the one engine for its data folder, or starts one on its own Node (Electron's, run as Node), and connects over door 1. It opens the served door when none is open and shows the panel the door serves in its window. The door's token reaches the panel in a header and in session storage, never in an address. When the engine goes away, the application drops the link and its door and connects again, starting a new engine if none runs. The engine's host requests on the application's own connection are routed to the system's dialogs. It holds no rule.
-- **D3, first part.** On the left is a project's files in a side tree (projects, one folder page at a time, the first lines of a text file), read through the engine's operations. There is an application menu, and the application's own text is in English, Chinese and Japanese.
+- **D2.** The application is a shell over the engine. On start it finds the one engine for its data folder, or starts one on its own Node (Electron's, run as Node), and connects over door 1. It opens the served door when none is open and shows the panel the door serves in its window. The door's token reaches the panel in a header and in session storage, never in an address. When the engine goes away, the application drops the link and its door and connects again, starting a new engine if none runs. It holds no rule.
+- **Host requests.** The engine's host requests reach the application's handlers (the system's dialogs, the file manager, Obsidian) on its own connection and on the panel's. The panel calls `window.scholayHost`, the host interface of workbench-web's `docs/embedding.md`, which the preload puts in the page. The main process answers only a request the engine sent on the panel's connection and still waits on, which it sees through the panel view's debugger, and it gives the handler the engine's params, never the page's (`docs/decisions.md`, 4).
+- **D3, in part.** On the left is a project's files in a side tree (projects, one folder page at a time, the first lines of a text file), read through the engine's operations. There is an application menu, and the application's own text is in English, Chinese and Japanese. The panel the application carries is workbench-web's package (`vendor/panel`), with its chapter editor (W4), which opens a chapter in the window.
 
 What it does not do yet:
 
-- **The panel's own host requests are not native yet.** A `pickFiles`, `pickSavePath` or `confirm` that the engine sends on the panel's connection opens the browser's own dialog (a file input, `window.confirm`), not a system dialog. The application offers the panel no bridge to the system's dialogs or file manager. One comes with workbench-web W5, and then only to answer a host request the engine has sent on the panel's connection and that is still waiting (`docs/decisions.md`, 4).
-- **The system's dialogs were never shown in a test.** The tests route the engine's host requests to a recorder in place of Electron's `dialog` and `shell`. That the real dialogs appear and answer was not checked.
+- **The system's dialogs were never shown in a test.** The tests and the window's check route the engine's host requests to a recorder in place of Electron's `dialog` and `shell`. That the real dialogs appear and answer was not checked.
+- **The editor was seen opening a chapter, not saving one, in this window.** Saving goes through the engine as in the browser (workbench-web W4); it was not driven here.
 - Links the panel opens in a new window go to the system's browser when they lead off this machine (http and https only). The panel's view itself never leaves the door's origin, so a link that would navigate the view in place does nothing.
-- The panel shown is whatever the served door serves. The application carries the panel built from workbench-web when one is found at build time (`SCHOLAY_PANEL_DIR`). Without one, the door answers "Not found" at its root, and the files view says so.
-- There is no manuscript editor and no PDF reader yet (D3's second part, after W4). There is no icon, signing, notarising, installer, update, Windows or Linux build (D4).
+- The panel shown is whatever the served door serves. When the application opened the door, that is the panel it carries; a door another client opened serves what that client gave it.
+- There is no PDF reader yet, and the pages do not yet follow the Obsidian version one by one (D3). There is no icon, signing, notarising, installer, update, Windows or Linux build (D4).
 
 ## Build and run
 
@@ -29,12 +30,16 @@ npm install
 npm run check          # type check, i18n check, tests (against a real built engine on temporary folders)
 npm run build          # dist/ (main process, preloads, files view); build/ gathers the engine and the panel
 npm run dev            # build, then run on a fresh temporary data folder; the engine is stopped on quit
-npm run capture -- <folder> [en zh ja]   # launch once on a temporary folder and write the window's picture
+npm run capture -- <folder> [en zh ja]   # launch on a temporary folder and write pictures of the window (see below)
 npm run package:mac    # an unsigned macOS application in release/mac-arm64/ (Electron fuses set; ad hoc signature only)
 npm run sync:locales -- <main repository> # copy the main repository's catalogues
+npm run sync:protocol -- <public workbench checkout>   # rebuild vendor/protocol from packages/protocol
+npm run sync:panel -- <scholay-workbench-panel-<version>.tgz>   # copy workbench-web's packed panel into vendor/panel
 ```
 
-The build takes the engine from `SCHOLAY_ENGINE_DIR` (a built engine's folder, holding `engine.mjs`) and the panel from `SCHOLAY_PANEL_DIR` (a built panel's folder; the default is `../scholay-workbench-web/dist`). The tests take the engine from `SCHOLAY_ENGINE_DIR` as well.
+The build and the tests take the engine from `SCHOLAY_ENGINE_DIR` (a built engine's folder, holding `engine.mjs`; by default `../workbench/dist/plugin`, the main repository built beside this one). The panel is `vendor/panel/dist`, the package workbench-web's `npm run pack:panel` makes; `SCHOLAY_PANEL_DIR` names another built panel's folder. The protocol is `vendor/protocol`. Both are local dependencies (`file:vendor/…`), so `npm ci` needs nothing outside the repository but the registry (`docs/decisions.md`, 7).
+
+`npm run capture` seeds a temporary engine with a paper and its Markdown chapter, then launches the application on it with a hidden window (drawn, never shown, never focused) and writes pictures from the views' own pixels. From source, the first language's launch also takes steps in the panel and replaces the system's dialogs with a recorder: the Projects page (`desktop-projects.png`), the chapter open in the editor (`desktop-editor.png`), and "Import files…" answered by the recorder through `scholayHost` (`desktop-host-request.png`, with the recorder's log in `host-calls.jsonl`). `--capture-plan` and `--record-host` do this; like `--engine`, a packaged application ignores them.
 
 Run the application:
 
@@ -56,7 +61,7 @@ With no `--data-dir` and no `SCHOLAY_DATA_DIR`, the application uses the engine'
 
 The application runs once per profile. A second launch with the same profile brings the first window forward; if it named another data folder, a message says the window still shows the first one. To run two data folders side by side, give each its own `--profile-dir`. The application's own profile (`--profile-dir`, by default `Scholay Workbench Desktop` beside the data folder) is never the data folder.
 
-The protocol package is taken from a local build for now (`package.json`). It moves to the published `@scholay-workbench/protocol` once that is published.
+The protocol and the panel are vendored for now (`vendor/`). They move to the published `@scholay-workbench/protocol` and `@scholay-workbench/panel` once those are published.
 
 ## The family
 

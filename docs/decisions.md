@@ -31,7 +31,7 @@ The application reads the served door's token from `serve.json`. It never puts t
 
 The window loads the door's root. Its view may navigate to the door's origin and nowhere else. It opens no window of its own, attaches no webview and is granted no permission. Both views run with `contextIsolation`, `sandbox` and without `nodeIntegration`. The door's `--origin` is not needed: the panel is loaded from the door's own origin.
 
-The panel's preload exposes nothing to the page. Only the token is put into session storage.
+The panel's preload exposes `window.scholayHost` (4) and nothing else: no Node, no Electron. Its `sessionToken()` gives the door's token as the main process holds it now, for a panel whose kept token the door refused.
 
 **Content security policy.** The served door sends only `frame-ancestors 'self'`. The application adds a second policy to every response from the door's origin in the panel's session (`panelCsp` in `src/main/served.ts`): scripts, fonts and connections from the door's own origin and its WebSocket only, no inline or evaluated script, no plugins, no `<base>`, and forms posted only to the door. Inline styles stay allowed, since the panel sets them. Both policies apply. This is hardening, not a product rule. The engine and web teams are asked to send such a policy from the door itself, so a browser gets it too. Checked on the packaged application: an inline script injected into the panel's page does not run (`npm run capture` prints `injectedRan: false`). The door's own sign-in page needs an inline handler and no longer works in the window. It is not needed there, because the token travels in a header.
 
@@ -39,11 +39,20 @@ The panel's preload exposes nothing to the page. Only the token is put into sess
 
 ## 4. Host requests: the system's dialogs, answered in the main process
 
-The application's door 1 connection answers `pickFiles`, `pickSavePath`, `confirm`, `open`, `reveal` and `openVault` with Electron's dialogs and shell (`src/main/host.ts`). A confirmation shows the engine's text, translated. The tests route these to a recorder. That the real dialogs appear was not checked in a test.
+The application answers `pickFiles`, `pickSavePath`, `confirm`, `open`, `reveal` and `openVault` with Electron's dialogs and shell (`src/main/host.ts`). A confirmation shows the engine's text, translated. They reach those handlers two ways:
 
-The panel's own WebSocket connection still answers with the panel's browser handlers (a file input, `window.confirm`), because the panel takes a host's handlers only from W5. So a host request reaches the system's dialogs today when a call is made on the application's own connection, and not when the panel makes it.
+- **On the application's own door 1 connection**, from the engine directly.
+- **On the panel's WebSocket connection** (since 2026-12-09, with workbench-web W5): the panel calls `window.scholayHost.<name>(params, request)`, the host interface of workbench-web's `docs/embedding.md`, which the panel's preload puts in the page. `request` is `{ id, name, connection }`: the engine's JSON-RPC id, the name, and the id the engine recorded the panel's connection under.
 
-**The panel gets no bridge of its own choosing.** An earlier build offered the panel `window.scholayDesktop.host.{pickFiles, pickSavePath, confirm, open, reveal, openVault}` and passed the page's name and parameters straight to the handlers. That reversed the host-request model. The page, not the engine, chose what was opened. `open` is `shell.openPath`, which launches an `.app` or `.command` file. Any script in the panel's origin could then run a program, including injected content or a door another client opened on a folder of its own. The bridge was removed from the preload and from the main process. When it returns with W5, the main process answers a panel call only if it matches a host request the engine has sent on the panel's connection and is still waiting on (same request id and name). The engine stays the only one that decides what is opened.
+**The page's word is not taken.** Any script in the panel's origin can call `scholayHost` with values of its choosing, and the engine's request ids are predictable (`engine-1`, `engine-2`, …). `open` is `shell.openPath`, which launches an `.app` or `.command` file. So the main process answers a panel call only for a host request the engine sent on the panel's own connection and still waits on, and it gives the handler **the engine's params, never the page's**. The preload does not even pass the page's params on.
+
+**How the main process knows what the engine sent** (`src/main/panel-host.ts`). The engine has no operation that lists the host requests waiting on a connection (workbench-web `docs/embedding.md`, "What the host should check"). The application does not need one: it owns the panel's view, and it watches that view's WebSocket traffic with the view's debugger (`webContents.debugger`, Chromium's Network domain: `webSocketCreated`, `webSocketFrameReceived`, `webSocketFrameSent`, `webSocketClosed`). Only a socket to the door's own `ws://…/rpc`, with no query, is watched. A text frame from the door with a `host/<name>` method and an id is a request the engine waits on, until the page sends an answer with that id or the socket closes. The answer to the socket's own `initialize` gives the connection's id. A call is answered when exactly one waiting request has its id, name and connection; it is then taken, so it is answered once. The debugger's event and the page's call travel by different channels, so a call that comes first waits up to 2 seconds for the frame, and is then refused ("The engine is not waiting for this answer"). If the debugger cannot attach, or is taken by the developer tools, nothing is seen and every panel call is refused; the panel then shows that the host function failed.
+
+What the page can still do: answer a request the engine is waiting on, through the system's dialog or on the engine's own path. That is what the engine asked for. It cannot make the application pick with other options, show other text, or open, show or hand to Obsidian a path the engine did not name. The debugger sees the page's own frames too, but a frame the page sends is never taken as the engine's.
+
+**Checked.** `tests/panel-host.test.ts`: the rules on hand-fed frames, and a real engine's `library.import` over a real WebSocket to the served door, whose frames reach the watcher from a tapped WebSocket class standing for the debugger. The page's forged calls (an `open` with the id of the waiting `pickFiles`, a `pickFiles` with an id the engine never sent) were refused. The real call reached the recorder with the engine's params, and the engine imported the file. In the launched application (`npm run capture`, from source, with `--record-host`): "Import files…" in the panel made the engine send `host/pickFiles` on the panel's connection, the panel called `scholayHost.pickFiles`, the main process found the request through the view's debugger and answered with the recorder in place of the system's dialog, and the library showed the file. The packaged application was launched too, with `scholayHost` in the page, but its host requests were not driven, since it takes no recorder. That the real system dialogs appear and answer was not checked.
+
+The earlier bridge (`window.scholayDesktop.host`, `85a9aca`) passed the page's name and parameters straight to the handlers, and was removed in `af902a0`. `scholayHost` replaces it under the check above.
 
 ## 5. A window of two views
 
@@ -59,9 +68,13 @@ The application runs once per profile (Electron's single-instance lock, which is
 
 **Keeping the link** (`src/main/supervisor.ts`). One attempt to connect runs at a time. A link that connected but could not open the door is closed before the next attempt, so retries leave no connections behind to keep the engine from going idle. When the engine goes away, the link and its door are dropped at once. The files view then says the engine stopped instead of using a dead door, and the application connects again, starting an engine if none runs. A link never connects or starts an engine by itself when it is called, so the files view cannot race the reconnection. A new door has a new token and perhaps a new port, so the panel is loaded again. `tests/engine-link.test.ts` ("keeping the link") kills a real engine and checks this.
 
-## 7. The protocol package comes from a local build for now
+## 7. The protocol and the panel are vendored for now
 
-`@scholay-workbench/protocol` is installed from a local build (`package.json`). It moves to the published npm package once that is published. esbuild bundles it into the main process, so the packaged application carries no `node_modules`.
+`@scholay-workbench/protocol` is `file:vendor/protocol`: the main repository's `packages/protocol`, built by `npm run sync:protocol -- <the public workbench checkout>` (the same script as workbench-web's; a checkout whose remotes are not the public repository is refused). esbuild bundles it into the main process, so the packaged application carries no `node_modules`.
+
+`@scholay-workbench/panel` is `file:vendor/panel`: the package workbench-web's `npm run pack:panel` makes, copied in unchanged by `npm run sync:panel -- <its .tgz>`. `vendor/panel/VENDORED.txt` holds the tarball's SHA-256. The build copies its `dist/` page (not the VS Code webview build) into `build/panel`, and the application has the served door serve that folder (`engine.serve`, 2).
+
+Neither path in `package.json` or `package-lock.json` leaves the repository, so `npm ci` works in a fresh clone. Both move to the published packages once they are published.
 
 ## 8. Electron's fuses (2026-12-09)
 
