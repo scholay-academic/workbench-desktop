@@ -4,8 +4,9 @@
 // placeholders match. Strings the engine sends (its messages, a confirmation's text) are the main catalogues'.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (f) => JSON.parse(fs.readFileSync(path.join(root, f), "utf8"));
 const main = { zh: read("locales/zh.json"), ja: read("locales/ja.json") };
 const own = { zh: read("locales/app/zh.json"), ja: read("locales/app/ja.json") };

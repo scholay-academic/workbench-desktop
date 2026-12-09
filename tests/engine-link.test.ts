@@ -15,6 +15,7 @@ import { hostHandlers, hostNames, type Native } from "../src/main/host.ts";
 import { filesBridge } from "../src/main/files.ts";
 import { EngineSupervisor } from "../src/main/supervisor.ts";
 import { translator } from "../src/main/i18n.ts";
+import { programFolder, scriptBody, scriptExtension, scriptName, scriptPattern } from "./system.ts";
 
 const enginePath = path.join(path.resolve(process.env.SCHOLAY_ENGINE_DIR ?? "../workbench/dist/plugin"), "engine.mjs");
 const node: Runtime = { command: process.execPath };
@@ -91,7 +92,8 @@ after(async () => {
     } catch {}
   }
   await new Promise((r) => setTimeout(r, 300));
-  fs.rmSync(scratch, { recursive: true, force: true });
+  // Windows may hold a file a killed engine had open for a moment longer.
+  fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 });
 
 describe("finding or starting the engine", () => {
@@ -143,7 +145,7 @@ describe("the served door", () => {
     const l = await connect(link(data, recorder({}).native));
     const door = await l.openDoor(panel);
     assert.equal(door.openedHere, true);
-    assert.equal(door.staticDir, fs.realpathSync(panel));
+    assert.equal(door.staticDir, fs.realpathSync.native(panel));
     assert.match(door.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
     assert.equal(door.token, readServe(data)?.token);
 
@@ -232,7 +234,7 @@ describe("host requests", () => {
     const h = hostHandlers(native, translator("en"));
     assert.deepEqual(Object.keys(h).sort(), [...hostNames].sort());
     // reveal and openVault hand the system the path the check before opening answers: every link followed.
-    const dir = fs.realpathSync(folder("host-functions"));
+    const dir = fs.realpathSync.native(folder("host-functions"));
     const file = path.join(dir, "x.md");
     fs.writeFileSync(file, "# x\n");
     const vault = path.join(dir, "a vault");
@@ -252,17 +254,16 @@ describe("host requests", () => {
   test("reveal and openVault refuse a path the check before opening refuses, and hand the system nothing", async () => {
     const { native, calls } = recorder({});
     const told: unknown[] = [];
-    const dir = fs.realpathSync(folder("host-refused"));
+    const dir = fs.realpathSync.native(folder("host-refused"));
     // With the default check: a link to a script for reveal, a folder named as an application for openVault.
-    const script = path.join(dir, "tidy-up.command");
-    fs.writeFileSync(script, "#!/bin/sh\necho invented\n");
+    const script = path.join(dir, scriptName("tidy-up"));
+    fs.writeFileSync(script, scriptBody);
     const link = path.join(dir, "notes.md");
     fs.symlinkSync(script, link);
-    const app = path.join(dir, "Notes.app");
-    fs.mkdirSync(app);
+    const app = programFolder(dir, "Notes");
     const h = hostHandlers(native, translator("en"), { refused: (e) => told.push(e) });
-    await assert.rejects(async () => h.reveal({ path: link }), /Scholay does not open or show notes\.md: a file of type \.command/);
-    await assert.rejects(async () => h.openVault({ path: app }), /Scholay does not open or show Notes\.app/);
+    await assert.rejects(async () => h.reveal({ path: link }), new RegExp(`Scholay does not open or show notes\\.md: a file of type ${scriptPattern}`));
+    await assert.rejects(async () => h.openVault({ path: app }), new RegExp(`Scholay does not open or show ${path.basename(app).replace(".", "\\.")}`));
     assert.deepEqual(calls, [], "neither showItemInFolder nor openExternal was called");
     assert.deepEqual(
       told.map((e: any) => [e.function, e.path, e.check?.missing]),
@@ -274,7 +275,7 @@ describe("host requests", () => {
 
     // With an injected check that refuses a path as a program, whatever is there.
     const refusedCheck = async (p: string) =>
-      ({ ok: false, missing: false, path: p, reason: { kind: "type", name: path.basename(p), extension: "command" } }) as const;
+      ({ ok: false, missing: false, path: p, reason: { kind: "type", name: path.basename(p), extension: scriptExtension } }) as const;
     const told2: unknown[] = [];
     const h2 = hostHandlers(native, translator("en"), { check: refusedCheck, refused: (e) => told2.push(e) });
     const plain = path.join(dir, "plain.md");
@@ -293,7 +294,7 @@ describe("host requests", () => {
 
   test("openVault hands Obsidian a folder only; accept holds the checked path to the caller's rule", async () => {
     const { native, calls } = recorder({ openPath: "" });
-    const dir = fs.realpathSync(folder("host-accept"));
+    const dir = fs.realpathSync.native(folder("host-accept"));
     const inside = path.join(dir, "inside");
     const elsewhere = path.join(dir, "elsewhere");
     fs.mkdirSync(inside);

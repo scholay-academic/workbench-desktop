@@ -89,6 +89,8 @@ export async function startEngine(o: Pick<LinkOptions, "dataDir" | "enginePath" 
     [...(o.runtime.args ?? []), "--experimental-sqlite", "--no-warnings=ExperimentalWarning", o.enginePath, o.dataDir],
     {
       detached: true,
+      // On Windows a detached process gets a console window of its own: the engine runs with none shown.
+      windowsHide: true,
       stdio: ["ignore", log, log],
       env: { ...process.env, ...o.runtime.env, ...o.env },
     },

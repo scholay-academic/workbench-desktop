@@ -40,22 +40,34 @@ export type Options = {
 
 export type Place = { platform: NodeJS.Platform; home: string; env: Record<string, string | undefined> };
 
+/** The path rules of the place's system: Windows paths on Windows, POSIX paths elsewhere, whatever system runs this. */
+export const pathOf = (p: Pick<Place, "platform">) => (p.platform === "win32" ? path.win32 : path.posix);
+
+/** An environment value that names a folder: set, and absolute on the place's system (`folder` in the engine's rule). */
+function folderIn(p: Place, value: string | undefined): string | null {
+  if (!value) return null;
+  return (p.platform === "win32" ? /^[A-Za-z]:[\\/]|^\\\\/.test(value) : value.startsWith("/")) ? value : null;
+}
+
 /**
  * The engine's default data folder on this system. It is the engine's convention (`dataDirOf` in the main
  * repository's `packages/core/platform.ts`), repeated here only so the application can find the lock of an
- * engine that already runs.
+ * engine that already runs: `%APPDATA%` on Windows and `$XDG_DATA_HOME` on Linux count only when they name an
+ * absolute folder, as the engine has it.
  */
 export function defaultDataDir(p: Place): string {
-  if (p.platform === "darwin") return path.join(p.home, "Library", "Application Support", "Scholay Workbench");
-  if (p.platform === "win32") return path.join(p.env.APPDATA ?? path.join(p.home, "AppData", "Roaming"), "Scholay Workbench");
-  return path.join(p.env.XDG_DATA_HOME ?? path.join(p.home, ".local", "share"), "scholay-workbench");
+  const P = pathOf(p);
+  if (p.platform === "darwin") return P.join(p.home, "Library", "Application Support", "Scholay Workbench");
+  if (p.platform === "win32") return P.join(folderIn(p, p.env.APPDATA) ?? P.join(p.home, "AppData", "Roaming"), "Scholay Workbench");
+  return P.join(folderIn(p, p.env.XDG_DATA_HOME) ?? P.join(p.home, ".local", "share"), "scholay-workbench");
 }
 
 /** The application's own profile, beside but never inside the engine's data folder. */
 export function defaultProfileDir(p: Place): string {
-  if (p.platform === "darwin") return path.join(p.home, "Library", "Application Support", "Scholay Workbench Desktop");
-  if (p.platform === "win32") return path.join(p.env.APPDATA ?? path.join(p.home, "AppData", "Roaming"), "Scholay Workbench Desktop");
-  return path.join(p.env.XDG_CONFIG_HOME ?? path.join(p.home, ".config"), "scholay-workbench-desktop");
+  const P = pathOf(p);
+  if (p.platform === "darwin") return P.join(p.home, "Library", "Application Support", "Scholay Workbench Desktop");
+  if (p.platform === "win32") return P.join(folderIn(p, p.env.APPDATA) ?? P.join(p.home, "AppData", "Roaming"), "Scholay Workbench Desktop");
+  return P.join(folderIn(p, p.env.XDG_CONFIG_HOME) ?? P.join(p.home, ".config"), "scholay-workbench-desktop");
 }
 
 /**
@@ -78,6 +90,7 @@ export function readOptions(argv: string[], place: Place, resources: { engine: s
     return v;
   };
   const env = place.env;
+  const P = pathOf(place);
   const ignored: string[] = [];
   const dev = (name: string, variable: string) => {
     const v = flag(name) ?? env[variable] ?? null;
@@ -88,16 +101,19 @@ export function readOptions(argv: string[], place: Place, resources: { engine: s
     return v;
   };
   const named = flag("--data-dir") ?? env.SCHOLAY_DATA_DIR ?? null;
-  const dataDir = path.resolve(named ?? defaultDataDir(place));
-  const profileDir = path.resolve(flag("--profile-dir") ?? env.SCHOLAY_DESKTOP_PROFILE ?? defaultProfileDir(place));
-  const inside = (a: string, b: string) => a === b || a.startsWith(b + path.sep);
+  const dataDir = P.resolve(named ?? defaultDataDir(place));
+  const profileDir = P.resolve(flag("--profile-dir") ?? env.SCHOLAY_DESKTOP_PROFILE ?? defaultProfileDir(place));
+  // Windows and macOS compare names without regard to case by default; a profile inside the data folder under another
+  // case is still inside it there.
+  const fold = (s: string) => (place.platform === "win32" || place.platform === "darwin" ? s.toLowerCase() : s);
+  const inside = (a: string, b: string) => fold(a) === fold(b) || fold(a).startsWith(fold(b.endsWith(P.sep) ? b : b + P.sep));
   if (inside(profileDir, dataDir) || inside(dataDir, profileDir))
     throw new Error("The application's profile and the data folder must be apart");
   return {
     dataDir,
     dataDirNamed: named !== null,
     profileDir,
-    enginePath: path.resolve(dev("--engine", "SCHOLAY_ENGINE") ?? resources.engine),
+    enginePath: P.resolve(dev("--engine", "SCHOLAY_ENGINE") ?? resources.engine),
     panelDir: dev("--panel", "SCHOLAY_PANEL") ?? resources.panel,
     nodePath: dev("--node", "SCHOLAY_NODE"),
     capture: flag("--capture"),

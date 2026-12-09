@@ -1,7 +1,6 @@
 /** The shell's own logic: where it looks, what the window may load, to whom the token goes, its menu and language. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
 import { defaultDataDir, readOptions, type Place } from "../src/main/options.ts";
 import { doorRoot, externalLink, mayNavigate, originOf, panelCsp, takesToken } from "../src/main/served.ts";
 import { resolveLocale, translate } from "../src/main/i18n.ts";
@@ -31,8 +30,27 @@ test("the profile and the data folder are never one inside the other", () => {
 });
 
 test("the default data folder follows the engine's convention on each system", () => {
-  assert.equal(defaultDataDir({ platform: "linux", home: "/home/a", env: {} }), path.join("/home/a", ".local", "share", "scholay-workbench"));
-  assert.equal(defaultDataDir({ platform: "linux", home: "/home/a", env: { XDG_DATA_HOME: "/x" } }), path.join("/x", "scholay-workbench"));
+  // Each system's answer is worked out with that system's path rules, whatever system runs the test.
+  assert.equal(defaultDataDir({ platform: "linux", home: "/home/a", env: {} }), "/home/a/.local/share/scholay-workbench");
+  assert.equal(defaultDataDir({ platform: "linux", home: "/home/a", env: { XDG_DATA_HOME: "/x" } }), "/x/scholay-workbench");
+  assert.equal(defaultDataDir({ platform: "linux", home: "/home/a", env: { XDG_DATA_HOME: "relative" } }), "/home/a/.local/share/scholay-workbench", "a relative XDG_DATA_HOME is not a folder");
+  const win: Place = { platform: "win32", home: "C:\\Users\\a", env: { APPDATA: "C:\\Users\\a\\AppData\\Roaming" } };
+  assert.equal(defaultDataDir(win), "C:\\Users\\a\\AppData\\Roaming\\Scholay Workbench");
+  assert.equal(defaultDataDir({ ...win, env: {} }), "C:\\Users\\a\\AppData\\Roaming\\Scholay Workbench");
+  assert.equal(defaultDataDir({ ...win, env: { APPDATA: "%APPDATA%" } }), "C:\\Users\\a\\AppData\\Roaming\\Scholay Workbench", "an APPDATA that is not absolute is not used");
+  assert.equal(defaultDataDir({ ...win, env: { APPDATA: "\\\\server\\share\\a" } }), "\\\\server\\share\\a\\Scholay Workbench");
+});
+
+test("on Windows the options are Windows paths, and a profile inside the data folder is refused whatever its case", () => {
+  const win: Place = { platform: "win32", home: "C:\\Users\\a", env: { APPDATA: "C:\\Users\\a\\AppData\\Roaming" } };
+  const carriedWin = { engine: "C:\\Program Files\\Scholay Workbench\\resources\\engine\\engine.mjs", panel: null };
+  const real = readOptions(["app"], win, carriedWin);
+  assert.equal(real.dataDir, "C:\\Users\\a\\AppData\\Roaming\\Scholay Workbench");
+  assert.equal(real.profileDir, "C:\\Users\\a\\AppData\\Roaming\\Scholay Workbench Desktop");
+  assert.equal(real.enginePath, carriedWin.engine);
+  const named = readOptions(["app", "--data-dir", "D:/trial/data", "--profile-dir", "D:\\trial\\profile"], win, carriedWin);
+  assert.equal(named.dataDir, "D:\\trial\\data");
+  assert.throws(() => readOptions(["app", "--data-dir", "D:\\Trial", "--profile-dir", "d:\\trial\\profile"], win, carriedWin), /apart/);
 });
 
 test("the panel's view stays at the served door's origin", () => {
