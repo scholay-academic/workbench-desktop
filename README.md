@@ -19,7 +19,8 @@ What it does not do yet:
 - **The editor was seen opening a chapter, not saving one, in this window.** Saving goes through the engine as in the browser (workbench-web W4); it was not driven here.
 - Links the panel opens in a new window go to the system's browser when they lead off this machine (http and https only). The panel's view itself never leaves the door's origin, so a link that would navigate the view in place does nothing.
 - The panel shown is whatever the served door serves. When the application opened the door, that is the panel it carries; a door another client opened serves what that client gave it.
-- There is no PDF reader yet, and the pages do not yet follow the Obsidian version one by one (D3). There is no icon, signing, notarising, installer, update, Windows or Linux build (D4).
+- There is no PDF reader yet, and the pages do not yet follow the Obsidian version one by one (D3). There is no icon, signing, notarising, update or Linux build (D4).
+- **Windows, unsigned.** `npm run package:win` makes an unsigned installer (NSIS) and a zip in `release/`. The CI (`.github/workflows/ci.yml`) runs the checks on Windows, macOS and Linux against an engine built from the main repository's source, launches the application from source and the packaged one on Windows and macOS on temporary folders (`npm run capture`), and keeps the Windows package as an artifact. On Windows the application finds the engine's default data folder under `%APPDATA%` as the engine does, starts the engine it carries on its own Node with no console window, and reaches it on the loopback port of door 1 as on the other systems. Windows SmartScreen warns about an unsigned installer; what a person sees there, the installer's own pages and the system's dialogs were not seen in a test.
 
 ## Build and run
 
@@ -32,6 +33,7 @@ npm run build          # dist/ (main process, preloads, files view); build/ gath
 npm run dev            # build, then run on a fresh temporary data folder; the engine is stopped on quit
 npm run capture -- <folder> [en zh ja]   # launch on a temporary folder and write pictures of the window (see below)
 npm run package:mac    # an unsigned macOS application in release/mac-arm64/ (Electron fuses set; ad hoc signature only)
+npm run package:win    # on Windows: an unsigned NSIS installer and a zip in release/ (Electron fuses set; no signature)
 npm run sync:locales -- <main repository> # copy the main repository's catalogues
 npm run sync:protocol -- <public workbench checkout>   # rebuild vendor/protocol from packages/protocol
 npm run sync:panel -- <scholay-workbench-panel-<version>.tgz> --source <workbench-web checkout>   # copy workbench-web's packed panel into vendor/panel
@@ -49,7 +51,7 @@ electron . --data-dir <folder> [--profile-dir <folder>] [--locale en|zh|ja] [--p
 
 With no `--data-dir` and no `SCHOLAY_DATA_DIR`, the application uses the engine's default data folder. That is the person's real data, so every test and check names a temporary one.
 
-> **Warning.** The packaged application in `release/` is the real application. Opened by a double-click, or with no `--data-dir`, it uses the default data folder (`~/Library/Application Support/Scholay Workbench` on macOS), attaches to an engine already running there and opens its served door on that data. During checks, always start it from a terminal with a temporary folder:
+> **Warning.** The packaged application in `release/` is the real application. Opened by a double-click, or with no `--data-dir`, it uses the default data folder (`~/Library/Application Support/Scholay Workbench` on macOS, `%APPDATA%\Scholay Workbench` on Windows), attaches to an engine already running there and opens its served door on that data. During checks, always start it from a terminal with a temporary folder:
 >
 > ```sh
 > "release/mac-arm64/Scholay Workbench.app/Contents/MacOS/Scholay Workbench" --data-dir "$(mktemp -d)/data" --profile-dir "$(mktemp -d)"

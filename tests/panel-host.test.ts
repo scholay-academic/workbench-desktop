@@ -20,6 +20,7 @@ import { hostHandlers, type Native } from "../src/main/host.ts";
 import { translator } from "../src/main/i18n.ts";
 import { readOptions } from "../src/main/options.ts";
 import { readPlan } from "../src/main/capture.ts";
+import { scriptBody, scriptExtension, scriptName, scriptPattern } from "./system.ts";
 
 /** A scripted engine: the requests waiting per connection, behind the connection's key. */
 function scripted(waiting: Record<string, { key: string; requests: Omit<Pending, "connection" | "sentAt">[] }>) {
@@ -146,7 +147,7 @@ describe("which calls of the page are carried out", () => {
 
 // ── Against a real engine ──
 const enginePath = path.join(path.resolve(process.env.SCHOLAY_ENGINE_DIR ?? "../workbench/dist/plugin"), "engine.mjs");
-const scratch = fs.realpathSync(fs.mkdtempSync(path.join(process.env.SCHOLAY_TEST_TMP ?? os.tmpdir(), "desktop-panel-host-")));
+const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.SCHOLAY_TEST_TMP ?? os.tmpdir(), "desktop-panel-host-")));
 const toStop: EngineLink[] = [];
 let pid: number | undefined;
 after(async () => {
@@ -157,7 +158,7 @@ after(async () => {
     } catch {}
   }
   await new Promise((r) => setTimeout(r, 300));
-  fs.rmSync(scratch, { recursive: true, force: true });
+  fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 });
 
 describe("a real engine's host requests on the panel's connection", () => {
@@ -165,9 +166,9 @@ describe("a real engine's host requests on the panel's connection", () => {
     const data = path.join(scratch, "data");
     const picked = path.join(scratch, "picked.md");
     fs.writeFileSync(picked, "# Picked\n\nA note the recorder picked, about rivers and bridges.\n");
-    // A script, named as macOS opens it in Terminal and runs it; imported as a file of the library.
-    const script = path.join(scratch, "tidy-up.command");
-    fs.writeFileSync(script, "#!/bin/sh\necho invented\n");
+    // A script, named as this system runs it when it is opened (tests/system.ts); imported as a file of the library.
+    const script = path.join(scratch, scriptName("tidy-up"));
+    fs.writeFileSync(script, scriptBody);
     const calls: { name: string; args: unknown }[] = [];
     const native: Native = {
       async showOpenDialog(o) {
@@ -283,7 +284,7 @@ describe("a real engine's host requests on the panel's connection", () => {
       assert.deepEqual(await page.client.call("library.open", { assetId: asset!.id }), { ok: true });
       const openedPaths = calls.filter((c) => c.name === "openPath").map((c) => c.args as string);
       assert.equal(openedPaths.length, 1);
-      assert.ok(insideAny(fs.realpathSync(openedPaths[0]), [fs.realpathSync(path.join(scratch, "Library"))]), openedPaths[0]);
+      assert.ok(insideAny(fs.realpathSync.native(openedPaths[0]), [fs.realpathSync.native(path.join(scratch, "Library"))]), openedPaths[0]);
 
       // A program file in the library: the engine refuses to have it opened before it asks any host.
       const second = await page.client.call<{ itemIds: string[] } | null>("library.import", {});
@@ -294,14 +295,14 @@ describe("a real engine's host requests on the panel's connection", () => {
       assert.ok(scriptAsset);
       await assert.rejects(
         page.client.call("library.open", { assetId: scriptAsset!.id }),
-        (e: any) => e.code === "refused" && (e.detail as any)?.extension === "command",
+        (e: any) => e.code === "refused" && (e.detail as any)?.extension === scriptExtension,
       );
       // A document marked as a program on macOS and Linux (an execute bit, as after a copy from a FAT drive) is still
       // a document the system shows in a viewer: the engine opens it, and the application, through the check.
       fs.chmodSync(openedPaths[0], 0o755);
       assert.deepEqual(await page.client.call("library.open", { assetId: asset!.id }), { ok: true });
       assert.equal(calls.filter((c) => c.name === "openPath").length, 2, "only the documents were opened");
-      assert.ok(!calls.some((c) => c.name === "openPath" && String(c.args).endsWith(".command")), "the script was never opened");
+      assert.ok(!calls.some((c) => c.name === "openPath" && String(c.args).endsWith(`.${scriptExtension}`)), "the script was never opened");
       assert.deepEqual(await shell.call("host.pending", link()), []);
 
       // The document swapped for a link to the script after the engine checked it and sent its open to the panel:
@@ -311,7 +312,7 @@ describe("a real engine's host requests on the panel's connection", () => {
         fs.rmSync(p);
         fs.symlinkSync(script, p);
       };
-      await assert.rejects(page.client.call("library.open", { assetId: asset!.id }), /Scholay does not open or show .*\.command/);
+      await assert.rejects(page.client.call("library.open", { assetId: asset!.id }), new RegExp(`Scholay does not open or show .*${scriptPattern}`));
       meanwhile = null;
       assert.equal(calls.filter((c) => c.name === "openPath").length, 2, "the swapped document was not opened");
       assert.deepEqual(await shell.call("host.pending", link()), []);

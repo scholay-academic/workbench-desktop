@@ -20,9 +20,10 @@ import { EngineLink, readLock } from "../src/main/engine-link.ts";
 import { hostHandlers, refusalMessage, type Refused } from "../src/main/host.ts";
 import { recordingNative } from "../src/main/recorder.ts";
 import { translate, translator } from "../src/main/i18n.ts";
+import { scriptBody, scriptExtension, scriptName, scriptPattern } from "./system.ts";
 
 const enginePath = path.join(path.resolve(process.env.SCHOLAY_ENGINE_DIR ?? "../workbench/dist/plugin"), "engine.mjs");
-const scratch = fs.realpathSync(fs.mkdtempSync(path.join(process.env.SCHOLAY_TEST_TMP ?? os.tmpdir(), "desktop-open-check-")));
+const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.SCHOLAY_TEST_TMP ?? os.tmpdir(), "desktop-open-check-")));
 const links: EngineLink[] = [];
 let pid: number | undefined;
 after(async () => {
@@ -33,7 +34,7 @@ after(async () => {
     } catch {}
   }
   await new Promise((r) => setTimeout(r, 300));
-  fs.rmSync(scratch, { recursive: true, force: true });
+  fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 });
 
 describe("the refusal's text", () => {
@@ -63,8 +64,8 @@ describe("a real engine's open requests, checked again by the application", () =
     const record = path.join(scratch, "record");
     const doc = path.join(scratch, "field-notes.md");
     fs.writeFileSync(doc, "# Field notes\n\nInvented notes about a river crossing, for a test.\n");
-    const script = path.join(scratch, "tidy-up.command");
-    fs.writeFileSync(script, "#!/bin/sh\necho invented\n");
+    const script = path.join(scratch, scriptName("tidy-up"));
+    fs.writeFileSync(script, scriptBody);
     fs.chmodSync(script, 0o755);
     const answer = (a: Record<string, unknown>) => fs.writeFileSync(path.join(record, "answers.json"), JSON.stringify(a));
     const native = recordingNative(record);
@@ -116,12 +117,12 @@ describe("a real engine's open requests, checked again by the application", () =
     assert.deepEqual(await shell.call("library.open", { assetId: docAsset }), { ok: true });
     assert.equal(opened().length, 1);
     const stored = opened()[0];
-    assert.equal(stored, fs.realpathSync(stored), "the path handed to the system has every link followed");
+    assert.equal(stored, fs.realpathSync.native(stored), "the path handed to the system has every link followed");
     assert.ok(stored.startsWith(path.join(scratch, "Library") + path.sep), stored);
     assert.ok(stored.endsWith(".md"), stored);
 
     // A program: the engine refuses it before any host is asked; the recorder never sees it.
-    await assert.rejects(shell.call("library.open", { assetId: scriptAsset }), (e: any) => e.code === "refused" && e.detail?.extension === "command");
+    await assert.rejects(shell.call("library.open", { assetId: scriptAsset }), (e: any) => e.code === "refused" && e.detail?.extension === scriptExtension);
     assert.equal(opened().length, 1);
 
     // The document swapped for a link to the script after the engine's check: the application refuses it, in the
@@ -133,7 +134,7 @@ describe("a real engine's open requests, checked again by the application", () =
     };
     await assert.rejects(shell.call("library.open", { assetId: docAsset }), (e: any) => {
       assert.match(String(e.message), /Scholay 不会打开或显示/);
-      assert.match(String(e.message), /\.command/);
+      assert.match(String(e.message), new RegExp(scriptPattern));
       return true;
     });
     meanwhile = null;
@@ -142,7 +143,7 @@ describe("a real engine's open requests, checked again by the application", () =
     assert.equal(refused.length, 1);
     assert.equal(refused[0].refusedBeforeOpening, "open");
     assert.equal(refused[0].path, stored, "the engine checked and sent the document's own path");
-    assert.deepEqual(refused[0].reason, { kind: "type", name: path.basename(stored), extension: "command" });
+    assert.deepEqual(refused[0].reason, { kind: "type", name: path.basename(stored), extension: scriptExtension });
 
     // The document again, then given an application's file type after the engine's check (macOS launches such a
     // file as a program whatever its name): refused by the application.

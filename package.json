@@ -37,6 +37,7 @@
     "check": "npm run typecheck && npm run i18n:check && npm test",
     "capture": "node scripts/build.mjs && node --import tsx scripts/capture.ts",
     "package:mac": "node scripts/build.mjs && electron-builder --mac dir --publish never",
+    "package:win": "node scripts/build.mjs && electron-builder --win nsis zip --x64 --publish never",
     "sync:locales": "node scripts/sync-locales.mjs",
     "sync:protocol": "node scripts/sync-protocol.mjs",
     "sync:panel": "node scripts/sync-panel.mjs"
@@ -79,6 +80,18 @@
       "target": [
         "dir"
       ]
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
     }
   }
 }

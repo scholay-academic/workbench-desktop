@@ -8,6 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { BaseWindow, Menu, WebContentsView, app, dialog, ipcMain, nativeImage, nativeTheme, session, shell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { EngineLink, type Runtime } from "./engine-link.ts";
 import { EngineSupervisor } from "./supervisor.ts";
@@ -158,7 +159,8 @@ function lockDown(contents: WebContents, allowed: (url: string) => boolean, exte
 }
 
 const filesPage = () => path.join(app.getAppPath(), "dist", "files", "index.html");
-const filesUrl = () => new URL(`file://${filesPage()}`).href;
+// The address Electron gives the page loadFile opens: file:///C:/… on Windows, file:///… elsewhere.
+const filesUrl = () => pathToFileURL(filesPage()).href;
 
 function createWindow() {
   win = new BaseWindow({

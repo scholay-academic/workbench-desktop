@@ -96,7 +96,7 @@ export class PanelHostCheck {
 
 /**
  * Whether `file` lies in one of `roots` (or is one), compared after both are made absolute and normalised. The
- * caller resolves links first (`fs.realpathSync`), so a link inside a root that points out of it is not inside.
+ * caller resolves links first (`fs.realpathSync.native`), so a link inside a root that points out of it is not inside.
  */
 export function insideAny(file: string, roots: readonly string[]): boolean {
   if (!path.isAbsolute(file)) return false;
@@ -111,7 +111,9 @@ export function insideAny(file: string, roots: readonly string[]): boolean {
 /** A path with every link followed, or null when nothing is there. */
 export function realPathOrNull(p: string): string | null {
   try {
-    return fs.realpathSync(p);
+    // The system's own resolution, as the check before opening makes it (on Windows it also gives a short 8.3 name
+    // its long form, so the two compare alike).
+    return fs.realpathSync.native(p);
   } catch {
     return null;
   }

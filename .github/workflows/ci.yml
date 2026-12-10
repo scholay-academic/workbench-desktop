@@ -1,0 +1,105 @@
+name: CI
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      engine-ref:
+        description: Branch of scholay-workbench/workbench the engine is built from
+        required: false
+        default: windows
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  ENGINE_REF: ${{ inputs.engine-ref || 'windows' }}
+jobs:
+  check:
+    # The type check, the i18n check and the tests, against a real engine built from the main repository's source
+    # (checked out beside the application as `workbench`, where the build and the tests look by default). Then, on
+    # Windows and macOS, the application is launched on a temporary data folder from source and packaged, and the
+    # packaged application is launched the same way (scripts/capture.ts): it starts the engine it carries on its own
+    # Node, opens the served door and shows the panel, and its page is checked.
+    name: Check, launch and package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: app
+      - uses: actions/checkout@v4
+        with:
+          repository: scholay-workbench/workbench
+          ref: ${{ env.ENGINE_REF }}
+          path: workbench
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 23
+          cache: npm
+          cache-dependency-path: |
+            app/package-lock.json
+            workbench/package-lock.json
+      - name: The engine, built from source
+        working-directory: workbench
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:engine
+          git rev-parse HEAD > dist/plugin/ENGINE_COMMIT
+          echo "engine at $(cat dist/plugin/ENGINE_COMMIT)"
+      # The tests' temporary folders, under the runner's own (on Windows a path with no short 8.3 names in it).
+      - name: Temporary folder for the tests
+        shell: bash
+        run: |
+          node -e "require('fs').mkdirSync(require('path').join(process.env.RUNNER_TEMP, 't'), { recursive: true })"
+          node -e "console.log('SCHOLAY_TEST_TMP=' + require('path').join(process.env.RUNNER_TEMP, 't'))" >> "$GITHUB_ENV"
+      - working-directory: app
+        run: npm ci --no-audit --no-fund
+      - working-directory: app
+        run: npm run check
+      # The application from source, on a temporary data folder, in English and Chinese; the first launch takes steps in
+      # the panel and answers a host request through the recorder (README, "npm run capture").
+      - if: runner.os != 'Linux'
+        working-directory: app
+        shell: bash
+        run: npm run capture -- "$RUNNER_TEMP/captures" en zh
+      - if: runner.os == 'Windows'
+        working-directory: app
+        run: npm run package:win
+      - if: runner.os == 'macOS'
+        working-directory: app
+        run: npm run package:mac
+      # The packaged application, launched as a person would from a terminal with a temporary data folder: it runs only
+      # the engine and the panel it carries.
+      - if: runner.os == 'Windows'
+        working-directory: app
+        shell: bash
+        run: SCHOLAY_APP="$PWD/release/win-unpacked/Scholay Workbench.exe" node --import tsx scripts/capture.ts "$RUNNER_TEMP/captures" en
+      - if: runner.os == 'macOS'
+        working-directory: app
+        shell: bash
+        run: |
+          app=$(ls -d release/mac*/"Scholay Workbench.app" | head -1)
+          SCHOLAY_APP="$PWD/$app/Contents/MacOS/Scholay Workbench" node --import tsx scripts/capture.ts "$RUNNER_TEMP/captures" en
+      - if: always() && runner.os != 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: captures-${{ matrix.os }}
+          path: ${{ runner.temp }}/captures
+          if-no-files-found: ignore
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scholay-workbench-windows-unsigned
+          path: |
+            app/release/*.exe
+            app/release/*.zip
+          if-no-files-found: error
