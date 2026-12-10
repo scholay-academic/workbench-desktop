@@ -1,0 +1,84 @@
+{
+  "name": "@scholay-workbench/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The desktop application of Scholay Workbench: a window over the engine, showing the panel",
+  "license": "MIT",
+  "author": "Scholay",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/scholay-workbench/workbench-desktop.git"
+  },
+  "main": "dist/main.cjs",
+  "engines": {
+    "node": ">=23.3"
+  },
+  "devDependencies": {
+    "@scholay-workbench/panel": "file:vendor/panel",
+    "@scholay-workbench/protocol": "file:vendor/protocol",
+    "@types/node": "24.19.2",
+    "electron": "45.6.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "electron-winstaller": false
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "electron .",
+    "dev": "node scripts/build.mjs && node scripts/dev.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "i18n:check": "node scripts/i18n-check.mjs",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "check": "npm run typecheck && npm run i18n:check && npm test",
+    "capture": "node scripts/build.mjs && node --import tsx scripts/capture.ts",
+    "package:mac": "node scripts/build.mjs && electron-builder --mac dir --publish never",
+    "sync:locales": "node scripts/sync-locales.mjs",
+    "sync:protocol": "node scripts/sync-protocol.mjs",
+    "sync:panel": "node scripts/sync-panel.mjs"
+  },
+  "build": {
+    "appId": "com.scholay.workbench.desktop",
+    "productName": "Scholay Workbench",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "!dist/**/*.map",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build/engine",
+        "to": "engine"
+      },
+      {
+        "from": "build/panel",
+        "to": "panel"
+      }
+    ],
+    "electronFuses": {
+      "runAsNode": true,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "loadBrowserProcessSpecificV8Snapshot": false,
+      "grantFileProtocolExtraPrivileges": true,
+      "resetAdHocDarwinSignature": true
+    },
+    "mac": {
+      "category": "public.app-category.education",
+      "identity": null,
+      "target": [
+        "dir"
+      ]
+    }
+  }
+}

@@ -1,0 +1,44 @@
+:root {
+  --background: #f6f6f6;
+  --text: #222;
+  --muted: #6b6b6b;
+  --hover: rgba(0, 0, 0, 0.06);
+  --active: rgba(0, 0, 0, 0.1);
+  --border: #e0e0e0;
+  --accent: #7c5cbf;
+  --notice: #fff6dd;
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans", system-ui, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #262626;
+    --text: #dadada;
+    --muted: #999;
+    --hover: rgba(255, 255, 255, 0.06);
+    --active: rgba(255, 255, 255, 0.1);
+    --border: #363636;
+    --accent: #a88bfa;
+    --notice: #3a3420;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--background); color: var(--text); display: flex; flex-direction: column; border-right: 1px solid var(--border); user-select: none; }
+.files-header { padding: 10px 10px 6px; }
+.files-title { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 6px; }
+.files-project { width: 100%; font: inherit; padding: 3px 4px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--text); }
+.files-tree { flex: 1 1 60%; overflow: auto; padding: 2px 4px 8px; }
+.files-tree ul { list-style: none; margin: 0; padding: 0 0 0 12px; }
+.files-tree > ul { padding-left: 0; }
+.files-row { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px; cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.files-row:hover { background: var(--hover); }
+.files-row.is-active { background: var(--active); }
+.files-chevron { width: 12px; flex: none; color: var(--muted); font-size: 10px; text-align: center; }
+.files-name { overflow: hidden; text-overflow: ellipsis; }
+.files-more { color: var(--accent); }
+.files-meta { color: var(--muted); padding: 4px 8px; }
+.files-notice { margin: 6px 10px; padding: 6px 8px; border-radius: 4px; background: var(--notice); font-size: 12px; user-select: text; }
+.files-preview { flex: 0 0 auto; max-height: 40%; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
+.files-preview[hidden] { display: none; }
+.files-preview-title { padding: 6px 10px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-preview pre { margin: 0; padding: 0 10px 10px; overflow: auto; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; user-select: text; }
