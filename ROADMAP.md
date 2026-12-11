@@ -4,8 +4,8 @@ No dates are promised.
 
 ## Depends on
 
-- The platform layer and the local service of the main repository (lines A and B of [workbench/ROADMAP.md](https://github.com/scholay-workbench/workbench/blob/main/ROADMAP.md)).
-- The panel ([workbench-web](https://github.com/scholay-workbench/workbench-web)): its pages (W2), its editor (W4) and its package for hosts (W5), vendored in `vendor/panel`.
+- The platform layer and the local service of the main repository (lines A and B of [workbench/ROADMAP.md](https://github.com/scholay-academic/workbench/blob/main/ROADMAP.md)).
+- The panel ([workbench-web](https://github.com/scholay-academic/workbench-web)): its pages (W2), its editor (W4) and its package for hosts (W5), vendored in `vendor/panel`.
 
 ## D1. Take stock of the earlier application
 
