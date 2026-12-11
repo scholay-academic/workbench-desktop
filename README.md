@@ -2,7 +2,7 @@
 
 学术工作台的桌面应用。
 
-A desktop application for [Scholay Workbench](https://github.com/scholay-workbench/workbench), for people who do not use Obsidian: one window with the library, the projects, the manuscript and its versions, outputs and the assistant.
+A desktop application for [Scholay Workbench](https://github.com/scholay-academic/workbench), for people who do not use Obsidian: one window with the library, the projects, the manuscript and its versions, outputs and the assistant.
 
 ## State
 
@@ -69,14 +69,14 @@ The protocol and the panel are vendored for now (`vendor/`). They move to the pu
 
 | Repository | What it is |
 | --- | --- |
-| [workbench](https://github.com/scholay-workbench/workbench) | The engine, its rules and its protocol; the command line and the local service |
-| [workbench-web](https://github.com/scholay-workbench/workbench-web) | The panel: one interface for the browser, the desktop application and VS Code |
-| [workbench-obsidian](https://github.com/scholay-workbench/workbench-obsidian) | The Obsidian plugin |
-| [workbench-desktop](https://github.com/scholay-workbench/workbench-desktop) | The desktop application |
-| [workbench-vscode](https://github.com/scholay-workbench/workbench-vscode) | The VS Code extension |
-| [workbench-examples](https://github.com/scholay-workbench/workbench-examples) | Sample projects |
+| [workbench](https://github.com/scholay-academic/workbench) | The engine, its rules and its protocol; the command line and the local service |
+| [workbench-web](https://github.com/scholay-academic/workbench-web) | The panel: one interface for the browser, the desktop application and VS Code |
+| [workbench-obsidian](https://github.com/scholay-academic/workbench-obsidian) | The Obsidian plugin |
+| [workbench-desktop](https://github.com/scholay-academic/workbench-desktop) | The desktop application |
+| [workbench-vscode](https://github.com/scholay-academic/workbench-vscode) | The VS Code extension |
+| [workbench-examples](https://github.com/scholay-academic/workbench-examples) | Sample projects |
 
-The whole plan, with the order the lines depend on each other in, is in [workbench/ROADMAP.md](https://github.com/scholay-workbench/workbench/blob/main/ROADMAP.md).
+The whole plan, with the order the lines depend on each other in, is in [workbench/ROADMAP.md](https://github.com/scholay-academic/workbench/blob/main/ROADMAP.md).
 
 ## Licence
 

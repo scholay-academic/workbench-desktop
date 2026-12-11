@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       engine-ref:
-        description: Branch of scholay-workbench/workbench the engine is built from
+        description: Branch of scholay-academic/workbench the engine is built from
         required: false
         default: windows
 permissions:
@@ -37,7 +37,7 @@ jobs:
           path: app
       - uses: actions/checkout@v4
         with:
-          repository: scholay-workbench/workbench
+          repository: scholay-academic/workbench
           ref: ${{ env.ENGINE_REF }}
           path: workbench
       - uses: actions/setup-node@v4

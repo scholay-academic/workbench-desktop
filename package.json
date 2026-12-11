@@ -7,7 +7,7 @@
   "author": "Scholay",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/scholay-workbench/workbench-desktop.git"
+    "url": "git+https://github.com/scholay-academic/workbench-desktop.git"
   },
   "main": "dist/main.cjs",
   "engines": {
