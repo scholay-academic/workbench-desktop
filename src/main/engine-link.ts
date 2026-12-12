@@ -1,6 +1,6 @@
 /**
  * The application's link to the engine: the one engine for its data folder, found through the lock the engine
- * writes there (`engine.lock`) or started when there is none, and reached over door 1 with the token in that
+ * writes there (`engine.lock`, its door answering) or started when there is none, and reached over door 1 with the token in that
  * lock. Through door 1 it opens the served door for the panel (`engine.serve`) when no door listens, and reads
  * the served door's own token from `serve.json`. It holds no rule: it calls operations by name and answers the
  * engine's host requests with the handlers it is given.
@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { EngineEvent, EngineLock, HostHandlers, ServeLock } from "@scholay-workbench/protocol";
-import { EngineClient } from "@scholay-workbench/protocol/socket";
+import { doorAnswers, EngineClient } from "@scholay-workbench/protocol/socket";
 
 /** How the engine's JavaScript is run: a Node executable, its leading arguments and its environment. */
 export type Runtime = { command: string; args?: string[]; env?: Record<string, string> };
@@ -54,7 +54,10 @@ const alive = (pid: number) => {
   }
 };
 
-/** The running engine's lock, or null when none runs for the folder (no lock, or its process is gone). */
+/**
+ * The lock in the folder, or null when there is none or the process it names is gone. A lock found here may still have
+ * been left behind (see EngineLink.connect): only a door that answers says an engine runs.
+ */
 export function readLock(dataDir: string): EngineLock | null {
   try {
     const lock = JSON.parse(fs.readFileSync(path.join(dataDir, "engine.lock"), "utf8")) as EngineLock;
@@ -79,8 +82,19 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /**
  * Start an engine for the folder and wait for its lock. Another client may start one at the same moment: the
  * engine itself refuses a second one for a folder, and the lock then names the one that runs.
+ *
+ * `past` is a lock whose door refuses: the lock to wait for is a new one. The engine watches that door for some
+ * seconds before it takes the lock's place; when the door answers after all (it had refused for a moment only), the
+ * engine started exits and the running one is the answer.
  */
-export async function startEngine(o: Pick<LinkOptions, "dataDir" | "enginePath" | "runtime" | "logFile" | "env" | "startTimeoutMs">): Promise<{ lock: EngineLock; pid: number }> {
+export async function startEngine(
+  o: Pick<LinkOptions, "dataDir" | "enginePath" | "runtime" | "logFile" | "env" | "startTimeoutMs">,
+  past: EngineLock | null = null,
+): Promise<{ lock: EngineLock; started: boolean }> {
+  const fresh = () => {
+    const lock = readLock(o.dataDir);
+    return lock && lock.token !== past?.token ? lock : null;
+  };
   fs.mkdirSync(o.dataDir, { recursive: true });
   fs.mkdirSync(path.dirname(o.logFile), { recursive: true });
   const log = fs.openSync(o.logFile, "a");
@@ -101,19 +115,20 @@ export async function startEngine(o: Pick<LinkOptions, "dataDir" | "enginePath" 
   child.on("exit", (code) => (exited = code));
   child.on("error", (e) => (failed = e));
   child.unref();
-  const until = Date.now() + (o.startTimeoutMs ?? 15_000);
+  const waitMs = o.startTimeoutMs ?? 30_000;
+  const until = Date.now() + waitMs;
   while (Date.now() < until) {
-    const lock = readLock(o.dataDir);
-    if (lock) return { lock, pid: child.pid ?? lock.pid };
+    const lock = fresh();
+    if (lock) return { lock, started: lock.pid === child.pid };
     if (failed) throw failed;
     if (exited !== undefined) {
-      const lockAfter = readLock(o.dataDir);
-      if (lockAfter) return { lock: lockAfter, pid: lockAfter.pid };
+      const now = readLock(o.dataDir);
+      if (now && (now.token !== past?.token || (await doorAnswers(now.port)))) return { lock: now, started: false };
       throw new Error(lastLines(o.logFile) || `The engine exited with code ${exited}`);
     }
     await wait(100);
   }
-  throw new Error(lastLines(o.logFile) || "The engine did not start within 15 seconds");
+  throw new Error(lastLines(o.logFile) || `The engine did not start within ${waitMs / 1000} seconds`);
 }
 
 function lastLines(file: string) {
@@ -140,13 +155,19 @@ export class EngineLink {
     return this.o.dataDir;
   }
 
-  /** Find the running engine or start one, and connect over door 1. */
+  /**
+   * Find the running engine or start one, and connect over door 1. An engine writes its lock only once its door
+   * listens, so a lock whose door refuses was left by an engine that is gone (one ended by the system removes
+   * nothing) and its process number is another program's now, as Windows soon gives numbers out again; or that engine
+   * is stopping. Either way an engine is started, which takes the lock's place or waits for the other to finish.
+   */
   async connect(): Promise<this> {
     if (this.client) return this;
     let lock = readLock(this.o.dataDir);
-    if (!lock) {
-      lock = (await startEngine(this.o)).lock;
-      this.startedHere = true;
+    if (!lock || !(await doorAnswers(lock.port))) {
+      const { lock: running, started } = await startEngine(this.o, lock);
+      lock = running;
+      this.startedHere = started;
     }
     const { client, engine } = await EngineClient.connect(lock.port, lock.token, this.o.host, this.o.name ?? "desktop");
     this.info = engine;
