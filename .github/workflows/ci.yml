@@ -9,14 +9,14 @@ on:
       engine-ref:
         description: Branch of scholay-academic/workbench the engine is built from
         required: false
-        default: windows
+        default: main
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 env:
-  ENGINE_REF: ${{ inputs.engine-ref || 'windows' }}
+  ENGINE_REF: ${{ inputs.engine-ref || 'main' }}
 jobs:
   check:
     # The type check, the i18n check and the tests, against a real engine built from the main repository's source
