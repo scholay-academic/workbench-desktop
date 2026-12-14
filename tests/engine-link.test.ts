@@ -7,10 +7,11 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { EngineLink, readLock, readServe, type Runtime } from "../src/main/engine-link.ts";
+import { EngineLink, readLock, readServe, startEngine, type Runtime } from "../src/main/engine-link.ts";
 import { hostHandlers, hostNames, type Native } from "../src/main/host.ts";
 import { filesBridge } from "../src/main/files.ts";
 import { EngineSupervisor } from "../src/main/supervisor.ts";
@@ -120,6 +121,50 @@ describe("finding or starting the engine", () => {
     assert.equal(l.startedHere, true);
     const info = await l.call<{ version: string }>("engine.info");
     assert.equal(typeof info.version, "string");
+  });
+
+  /** A port nothing listens on, as the one in a lock left by an engine that is gone. */
+  const closedPort = () =>
+    new Promise<number>((resolve) => {
+      const probe = net.createServer().listen(0, "127.0.0.1", () => {
+        const { port } = probe.address() as net.AddressInfo;
+        probe.close(() => resolve(port));
+      });
+    });
+
+  test("a lock left by an engine that is gone, its process number in use again, gives way to the engine started", async () => {
+    // An engine ended by the system leaves its lock and its claim on the folder, and Windows soon gives its process
+    // number to another program: here this test's own.
+    const data = folder("data-left-behind");
+    fs.writeFileSync(path.join(data, "engine.lock"), JSON.stringify({ pid: process.pid, port: await closedPort(), token: "left-behind", version: "0", protocol: "0", startedAt: 0 }));
+    fs.writeFileSync(path.join(data, "engine.claim"), JSON.stringify({ pid: process.pid, nonce: "left-behind", at: 0 }));
+    assert.equal(readLock(data)?.token, "left-behind", "the process it names is alive");
+    const from = Date.now();
+    const l = link(data, recorder({}).native);
+    await l.connect();
+    const lock = readLock(data);
+    // This process's own number must never be among those stopped after the tests.
+    if (lock && lock.pid !== process.pid) started.add(lock.pid);
+    console.log(`an engine took the place of the one gone in ${Date.now() - from} ms`);
+    assert.equal(l.startedHere, true);
+    assert.ok(lock && lock.token !== "left-behind" && lock.pid !== process.pid, "the new engine's lock took its place");
+    assert.equal(typeof (await l.call<{ version: string }>("engine.info")).version, "string");
+  });
+
+  test("a lock taken for one left behind that was a running engine's after all: the running engine is used", async () => {
+    // A door can refuse for a moment (Windows refuses when too many connections wait). The engine then started finds
+    // the running one and exits: the running one is the answer, not a failure to start.
+    const data = folder("data-refused-once");
+    const first = await connect(link(data, recorder({}).native));
+    const running = readLock(data)!;
+    const got = await startEngine(
+      { dataDir: data, enginePath, runtime: node, logFile: path.join(scratch, "logs", "refused-once.log"), env: { SCHOLAY_LIBRARY_ROOT: path.join(data, "Library") } },
+      running,
+    );
+    assert.equal(got.started, false);
+    assert.equal(got.lock.token, running.token);
+    assert.equal(readLock(data)?.pid, running.pid, "still one engine for the folder");
+    assert.equal(typeof (await first.call<{ version: string }>("engine.info")).version, "string");
   });
 
   test("says why when the engine cannot start", async () => {

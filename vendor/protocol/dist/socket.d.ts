@@ -15,3 +15,9 @@ export declare class EngineClient extends EngineConnection {
         key: string;
     }>;
 }
+/**
+ * Whether a door takes a connection on the loopback. A refusal is final; anything else (a timeout, another error)
+ * counts as an answer, so a slow engine is never taken for a gone one. The wait is long enough for a Windows that
+ * tries a refused loopback connection again before it reports the refusal (a second or two on some versions).
+ */
+export declare function doorAnswers(port: number, waitMs?: number): Promise<boolean>;
