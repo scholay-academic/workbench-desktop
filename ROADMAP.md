@@ -7,6 +7,12 @@ No dates are promised.
 - The platform layer and the local service of the main repository (lines A and B of [workbench/ROADMAP.md](https://github.com/scholay-academic/workbench/blob/main/ROADMAP.md)).
 - The panel ([workbench-web](https://github.com/scholay-academic/workbench-web)): its pages (W2), its editor (W4) and its package for hosts (W5), vendored in `vendor/panel`.
 
+## Where it stands (2026-12-14)
+
+D1 to D3 are on `main`. The run on GitHub checks the application on macOS, Linux and Windows, and on macOS and Windows starts it from source, packages it unsigned and starts the package. A lock left by an engine that is gone no longer stops it from connecting (it asks the engine's door first).
+
+Not done: no one has done real work in it; its pages are the panel's, which have not been brought to the Obsidian version's layout as it now is; nothing is signed or published (D4); the hand checklist for a Windows machine (workbench's `docs/testing-on-windows.md`) has not been gone through.
+
 ## D1. Take stock of the earlier application
 
 **Status: done (2026-12-09).** `docs/stocktaking.md` lists what is kept and what goes, by path. The shell stays Electron and runs the engine on Electron's own Node (`docs/decisions.md`, 1).
@@ -40,6 +46,6 @@ The application starts or attaches to the one engine for its data folder, shows 
 
 ## D4. Installers
 
-**Status: not started.** An unsigned macOS application can be built locally (`npm run package:mac`), with Electron's fuses set (`docs/decisions.md`, 8). Whether the `RunAsNode` fuse stays on is decided here (`docs/decisions.md`, 1).
+**Status: unsigned packages only.** `npm run package:mac` makes an unsigned macOS application and `npm run package:win` an unsigned Windows installer and zip, with Electron's fuses set (`docs/decisions.md`, 8); the run on GitHub makes both and keeps the Windows one as an artifact. No Linux package, no signing or notarisation, no updates, nothing published. Whether the `RunAsNode` fuse stays on is decided here (`docs/decisions.md`, 1).
 
 macOS (signed and notarised), Windows, Linux; updates; the engine and its tools set up on first run.
